@@ -1,4 +1,4 @@
-"""Minecraft Java 1.21.4. Resolve omitted properties to vanilla defaults."""
+"""Minecraft Java 1.20.1. Resolve omitted properties to vanilla defaults."""
 
 from difflib import get_close_matches
 from functools import lru_cache
@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 import re
 
-VERSION = "Java 1.21.4"
-DATA_VERSION = 4189
+VERSION = "Java 1.20.1"
+DATA_VERSION = 3465
 BLOCKS = json.loads(decompress(Path(__file__).with_name("blocks.json.gz").read_bytes()))
 
 
@@ -31,7 +31,24 @@ def state(raw, at=None):
             raise TypeError('expected a block string, e.g. "stone"')
         return _resolve(raw)
     except (TypeError, ValueError) as exc:
-        raise type(exc)(f"{VERSION} at {at}: {raw!r} — {exc}") from None
+        error = type(exc)(f"{VERSION} at {at}: {raw!r} — {exc}")
+        error.report = {
+            "version": VERSION,
+            "verdict": "违规",
+            "issues": [
+                dict(
+                    position=at,
+                    block=repr(raw),
+                    rule="registry",
+                    neighbor=None,
+                    verdict="违规",
+                    expected="Java 1.20.1 方块 ID 和合法属性",
+                    why=str(exc),
+                    fix="按建议修正后，用 info --block 查询该 ID 的属性",
+                )
+            ],
+        }
+        raise error from None
 
 
 @lru_cache(maxsize=65536)

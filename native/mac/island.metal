@@ -1,0 +1,47 @@
+#include <metal_stdlib>
+using namespace metal;
+struct Vertex { packed_float3 p, n; packed_float2 uv; packed_float3 color; };
+struct Camera { float4 eye, right, up, forward; };
+struct Out { float4 clip [[position]]; float2 uv; float3 normal, color, light; };
+constant float3 sun = float3(-0.354585,0.743145,0.567454);
+float3 projectSun(float3 pos) {
+    float3 right = float3(0.848048, 0., 0.529919);
+    return float3(dot(pos,right), dot(pos,cross(sun,right)), -dot(pos,sun)) * float3(1./78,1./78,1./256) + float3(0,0,0.5);
+}
+constexpr sampler pixel(coord::normalized, address::clamp_to_edge, filter::nearest);
+vertex Out shadowVert(uint id [[vertex_id]], device const Vertex* v [[buffer(0)]]) {
+    Out o = {}; o.clip = float4(projectSun(v[id].p),1); o.uv = v[id].uv; return o;
+}
+fragment void shadowCut(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
+    if (atlas.sample(pixel,v.uv).a < 24./255.) discard_fragment();
+}
+vertex Out worldVert(uint id [[vertex_id]], device const Vertex* v [[buffer(0)]], constant Camera& c [[buffer(1)]]) {
+    float3 pt = v[id].p;
+    float3 rel = pt - c.eye.xyz;
+    float z = dot(c.forward.xyz,rel);
+    Out o;
+    o.clip = float4(dot(c.right.xyz,rel),dot(c.up.xyz,rel),z-0.035,z);
+    o.uv = v[id].uv; o.normal = v[id].n; o.color = v[id].color;
+    o.light = projectSun(pt)*float3(.5,-.5,1)+float3(.5,.5,0);
+    return o;
+}
+fragment float4 worldFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]], depth2d<float> depth [[texture(1)]]) {
+    float4 tex = atlas.sample(pixel,v.uv);
+    if (tex.a < 24./255.) discard_fragment();
+    float lambert = saturate(dot(v.normal,sun)), direct=0;
+    if (lambert>0) {
+        constexpr sampler shade(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
+        float z = v.light.z - (.045+.055*(1.-lambert))/256.;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+            direct += depth.sample_compare(shade,v.light.xy,z,int2(x,y))*(1./9.);
+    }
+    float sky=.64+.15*v.normal.y+.035*v.normal.z;
+    float3 light = float3(.96,1.01,1.11)*sky + float3(1.12,1.015,.86)*(lambert*direct*.56);
+    return float4(tex.rgb * pow(max(v.color,0.),float3(.68)) * light,1.);
+}
+vertex float4 skyVert(uint id [[vertex_id]]) {
+    return float4(id==1?3.:-1.,id==2?3.:-1.,1.,1.);
+}
+fragment float4 skyFrag(float4 pos [[position]], constant float& h [[buffer(0)]]) {
+    return float4((float3(123,181,231)+float3(102,58,20)*(pos.y/h))/255.,1.);
+}

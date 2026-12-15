@@ -1,4 +1,4 @@
-"""Regenerate the compact registry from Mojang's Java 1.21.4 data report."""
+"""Regenerate the compact registry from Mojang's Java 1.20.1 data report."""
 
 import gzip
 import json

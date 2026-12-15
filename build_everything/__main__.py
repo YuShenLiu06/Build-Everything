@@ -1,4 +1,4 @@
-"""Build Everything. Run trusted Python designs against Minecraft Java 1.21.4."""
+"""Build Everything. Run trusted Python designs against Minecraft Java 1.20.1."""
 
 import argparse
 import inspect
@@ -11,6 +11,8 @@ from . import Scene, grid, surface, state, describe, noise, random_field, gradie
 from .project import build
 from .render import prepare, VIEWS
 from .verify import audit, digest
+from .survival import require, coverage
+from .vanilla import prepare_server
 
 
 def main():
@@ -21,6 +23,12 @@ def main():
         "build", help="execute a Python build() and publish local artifacts"
     )
     b.add_argument("script", type=Path)
+    b.add_argument("--site", choices=["unknown", "air"], default="unknown")
+    sub.add_parser("coverage")
+    check = sub.add_parser("check")
+    check.add_argument("file", type=Path)
+    check.add_argument("--site", choices=["unknown", "air"], default="unknown")
+    check.add_argument("--report", type=Path, default=Path("findings.json"))
     b.add_argument("-o", "--out", default="out")
     b.add_argument("--params", type=json.loads, default={})
     b.add_argument("--size", type=int, default=960)
@@ -33,9 +41,10 @@ def main():
     info.add_argument("name", nargs="?")
     info.add_argument("--block")
     verify = sub.add_parser(
-        "audit", help="re-read a v7 artifact without loading its author's code"
+        "audit", help="re-read a v6 artifact without loading its author's code"
     )
     verify.add_argument("file", type=Path)
+    verify.add_argument("--site", choices=["unknown", "air"], default="unknown")
     verify.add_argument(
         "--save", type=Path, help="create a new verified copy, never overwrite"
     )
@@ -43,17 +52,20 @@ def main():
     view.add_argument("path", nargs="?", default="out")
     view.add_argument("--port", type=int, default=8765)
     send = sub.add_parser(
-        "submit", help="queue non-air cells to an isolated local GDMC test server"
+        "submit", help="queue non-air cells to an isolated local 1.20.1 bridge"
     )
     send.add_argument("file", type=Path)
     send.add_argument("--offset", nargs=3, type=int, required=True)
     send.add_argument("--port", type=int, required=True)
     sub.add_parser("status").add_argument("job")
-    read = sub.add_parser("read", help="read a local GDMC box")
+    read = sub.add_parser("read", help="read a local 1.20.1 bridge region")
     read.add_argument("box", type=int, nargs=6)
     read.add_argument("--port", type=int, required=True)
     a = p.parse_args()
+    if a.action == "coverage":
+        return coverage()
     if a.action == "setup":
+        prepare_server(download=True)
         return dict(zip(("renderer", "vanilla"), map(str, prepare(download=True))))
     if a.action == "info":
         if a.block:
@@ -65,7 +77,7 @@ def main():
                 Scene.box,
                 Scene.paint,
                 Scene.brush,
-                Scene.clip,
+                Scene.commit,
                 Scene.snapshot,
                 Scene.get,
                 grid,
@@ -90,14 +102,45 @@ def main():
         views = {k: VIEWS[k] for k in a.views or []}
         if a.camera:
             views["custom"] = tuple(a.camera)
-        return build(a.script, a.out, a.params, views or None, a.size, a.clip)
-    if a.action == "audit":
+        return build(a.script, a.out, a.params, views or None, a.size, a.clip, a.site)
+    if a.action in ("audit", "check"):
         data = a.file.read_bytes()
-        checked = audit(data)
-        if a.save:
+        try:
+            checked = audit(data)
+            report = require(checked, site=a.site)
+        except Exception as err:
+            from .project import write_json
+            from .registry import VERSION
+
+            path = getattr(a, "report", Path("findings.json"))
+            err.report = getattr(err, "report", None) or {
+                "version": VERSION,
+                "verdict": "违规",
+                "issues": [
+                    dict(
+                        rule="format",
+                        position=None,
+                        block=None,
+                        neighbor=None,
+                        why=str(err),
+                        expected="Java 1.20.1 v6 Main 单区域",
+                        fix="用目标版本生成完整投影并重试",
+                    )
+                ],
+            }
+            if path.resolve() == a.file.resolve():
+                raise ValueError("Report must not replace the input") from err
+            err.report.update(
+                report_path=str(path.absolute()),
+                retry=f"python -m build_everything check {a.file} --site {a.site}",
+            )
+            write_json(path, err.report)
+            raise
+        if getattr(a, "save", None):
             with a.save.open("xb") as fp:
                 fp.write(data)
         return dict(
+            survival=report,
             sha256_scene=digest(checked),
             shape=checked[0].shape,
             origin=checked[2],
@@ -129,9 +172,17 @@ if __name__ == "__main__":
             for f in frames
             if "/build_everything/" not in f.filename and not f.filename.startswith("<")
         ]
+        report = getattr(exc, "report", None)
+        if report and len(report.get("issues", [])) > 4:
+            report = {**report, "issues": report["issues"][:4], "truncated": True}
         print(
             json.dumps(
-                dict(error=str(exc), type=type(exc).__name__, location=where[-2:]),
+                dict(
+                    error=str(exc),
+                    type=type(exc).__name__,
+                    location=where[-2:],
+                    report=report,
+                ),
                 ensure_ascii=False,
             ),
             file=sys.stderr,

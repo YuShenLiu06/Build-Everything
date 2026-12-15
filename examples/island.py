@@ -3,12 +3,17 @@
 import numpy as np
 from build_everything import Scene, grid, noise, gradient, random_field, surface
 
+if __package__:
+    from .clock_interior import clock_interior
+else:
+    from clock_interior import clock_interior
+
 ROCK = ["deepslate", "cobbled_deepslate", "tuff", "andesite", "stone", "cobblestone"]
 MASONRY = [
     "stone_bricks",
     "cracked_stone_bricks",
     "andesite",
-    "tuff_bricks",
+    "deepslate_bricks",
     "polished_andesite",
     "chiseled_stone_bricks",
     "smooth_stone",
@@ -235,7 +240,90 @@ def observatory(s, seed):
     tower(s, 20, 10, 55, 3, 14, seed + 2)
 
 
-def build(seed=42, trees=22):
+def clock_gallery(s):
+    """Project a clock bay out of the south wall. All dimensions are local to this example."""
+    masonry(s,(2,64,12),(12,76,14), 52)
+    s.box((3,65,11),(11,75,12),"air")
+    for x in (2,12):
+        s.box((x-1,55,13),(x+1,58,15),"deepslate_bricks")
+        s.box((x,59,14),(x,75,15),"smooth_stone")
+        s.box((x-1,65,14),(x+1,66,15),"polished_andesite")
+        s.box((x-1,75,13),(x+1,76,16),"polished_andesite")
+        s.put((x,65,16),"chiseled_stone_bricks")
+        for h in (60,68,72):
+            s.put((x, h, 16),"stone_brick_stairs[facing=north,half=top]")
+    s.box((3,55,13),(11,56,15),"stone_bricks")
+    s.box((4,57,12),(10,63,15),"air")
+    for x in (4,10):
+        s.box((x,57,13),(x,62,15),"polished_andesite")
+        s.box((x,59,16),(x,62,16),"smooth_stone")
+        s.put((x,62,17),"lantern[hanging=true]")
+    for level in range(3):
+        s.box((4,56-level,16+level),(10,56-level,16+level),"stone_brick_stairs[facing=north]")
+        s.box((3,63+level,13),(11,63+level,17-level),"stone_bricks" if level else "deepslate_bricks")
+    for x in (5,9):
+        for z in (13,14,15):
+            s.put((x,62,z),"stone_brick_stairs[half=top,facing="+("west" if x==5 else "east")+"]")
+    for x in range(2,13):
+        s.put((x,66,16),"smooth_stone_slab[type=top]")
+        s.put((x,76,17),"dark_prismarine")
+    for u in range(-5,6):
+        for v in range(-5,6):
+            d=u*u+v*v
+            if d>25: continue
+            s.put((7+u,71+v,15),"polished_blackstone" if d>18 else "calcite")
+            if 15<=d<=22:
+                s.put((7+u,71+v,16),"gold_block" if min(abs(u),abs(v))>0 else "polished_blackstone")
+    for u,v in [(0,0),(-1,1),(-2,1),(-2,2),(1,1),(2,2),(2,3)]:
+        s.put((7+u,71+v,16),"polished_blackstone")
+    s.put((7,71,17),"gold_block")
+    for j in range(7):
+        for sign in (-1,1):
+            x=7+sign*(6-j)
+            s.box((x,77+j,8),(x,77+j,17),"oxidized_cut_copper")
+            s.box((x,77+j,17),(x,77+j,18),"dark_prismarine")
+        s.box((2+j,77+j,14),(12-j,77+j,15),"stone_bricks") if j<6 else None
+    s.box((7,83,12),(7,85,12),"gold_block")
+    for z in (0,4):
+        s.box((18,60,z),(18,65,z+1),"air")
+        s.box((17,60,z),(17,65,z+1),"ochre_froglight")
+
+
+def settle_garden(s):
+    """Choose final material states for this site before the atomic commit."""
+    ids, palette, origin = s.snapshot()
+    def mask(name):
+        select=np.array([a.partition("[")[0]=="minecraft:"+name for a in palette])
+        return select[ids]
+    for kind in ("grass","dandelion","poppy","oxeye_daisy"):
+        for q in np.argwhere(mask(kind)):
+            xyz=q+origin
+            if not s.get(xyz-(0,1,0)).startswith("minecraft:grass_block"):
+                s.put(xyz,"air")
+    for q in np.argwhere(mask("grass_block")):
+        xyz=q+origin
+        above=s.get(xyz+(0,1,0)).split("[")[0]
+        if above[10:] not in ("air","grass","dandelion","poppy","oxeye_daisy","spruce_leaves"):
+            s.put(xyz,"coarse_dirt")
+    s.brush(origin,mask("dirt"),"coarse_dirt")
+    s.brush(origin,mask("weathered_cut_copper"),"waxed_weathered_cut_copper")
+    leaves=mask("spruce_leaves")
+    reach=mask("spruce_log")
+    distance=np.full_like(ids,7)
+    for step in range(1,7):
+        padded=np.pad(reach,1)
+        adj=np.zeros_like(reach)
+        for axis in range(3):
+            for side in (slice(None,-2),slice(2,None)):
+                parts=[slice(1,-1)]*3
+                parts[axis]=side
+                adj|=padded[tuple(parts)]
+        reach=leaves & (distance==7) & adj
+        distance[reach]=step
+    s.brush(origin,leaves,[f"spruce_leaves[persistent=true,distance={i}]" for i in range(1,8)],distance-1)
+
+
+def build(seed=42, trees=22, detail=True, interior=True):
     s = Scene("Windward Observatory")
     top, r = terrain(s, seed)
     rng = np.random.default_rng(seed)
@@ -262,7 +350,7 @@ def build(seed=42, trees=22):
             s.put(
                 (x, y + 1, z),
                 rng.choice(
-                    ["short_grass"] * 9 + ["poppy", "oxeye_daisy", "dandelion"]
+                    ["grass"] * 9 + ["poppy", "oxeye_daisy", "dandelion"]
                 ).item(),
             )
     for z in range(16, 28):
@@ -275,4 +363,9 @@ def build(seed=42, trees=22):
                 s.box((x, 55, z), (x, 58, z), "air")
                 s.put((x, 54, z), "gravel" if (x + z) % 4 else "cobblestone")
     observatory(s, seed)
+    if detail:
+        clock_gallery(s)
+        if interior:
+            clock_interior(s)
+    settle_garden(s)
     return s

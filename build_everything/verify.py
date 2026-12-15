@@ -25,7 +25,7 @@ def digest(snapshot):
 
 
 def decode(blob):
-    """Read positive-size v7 Main regions emitted by Build Everything."""
+    """Read positive-size v6 Main regions emitted by Build Everything."""
     root = nbt.File.parse(io.BytesIO(gzip.decompress(blob)))
 
     def fail(reason):
@@ -37,10 +37,10 @@ def decode(blob):
             for k in ("Version", "MinecraftDataVersion", "SubVersion")
         )
         or root["SubVersion"] != 1
-        or root["Version"] != 7
+        or root["Version"] != 6
         or root["MinecraftDataVersion"] != DATA_VERSION
     ):
-        fail("expected format 7 and MinecraftDataVersion 4189")
+        fail("expected format 6 and MinecraftDataVersion 3465")
     if list(root["Regions"]) != ["Main"]:
         fail("expected one Main region")
     region = root["Regions"]["Main"]
@@ -117,7 +117,7 @@ def verify_sponge(path, expected):
     """Sponge renumbers local coordinates. Compare its offset, palette and cells."""
     root = nbt.load(path)["Schematic"]
     if root["DataVersion"] != DATA_VERSION or root["Version"] != 3:
-        raise ValueError("Expected Java 1.21.4 Sponge v3")
+        raise ValueError("Expected Java 1.20.1 Sponge v3")
     offset = tuple(map(int, root["Offset"]))
     shape = tuple(int(root[k]) for k in ("Width", "Height", "Length"))
     blocks = root["Blocks"]

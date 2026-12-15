@@ -2,6 +2,8 @@
 
 import json
 import re
+from threading import Lock
+from .project import load_verified, sha
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,6 +45,32 @@ poll()
 def watch(folder, port):
     folder = Path(folder).absolute()
 
+    lock = Lock()
+    accepted = None
+
+    def read(name):
+        nonlocal accepted
+        with lock:
+            root = folder.resolve(strict=True)
+            record = (root / "result.json").read_bytes()
+            artifact = root / "scene.litematic"
+            stamp = (root, sha(record), sha(artifact.read_bytes()))
+            if accepted != stamp:
+                verified = load_verified(artifact)
+                if verified.fingerprint != json.loads(record)["sha256_scene"]:
+                    raise ValueError("Generation changed")
+                accepted = stamp
+            if name == "result.json":
+                return record
+            expected = json.loads(record)["png"][name]
+            path = root / name
+            if path.is_symlink():
+                raise ValueError("Image link refused")
+            data = path.read_bytes()
+            if sha(data) != expected:
+                raise ValueError("Image changed")
+            return data
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -55,14 +83,11 @@ def watch(folder, port):
                 elif name == "/result.json" or re.fullmatch(
                     r"/[a-zA-Z0-9_]+\.png", name
                 ):
-                    path = folder.resolve() / name[1:]
-                    if path.is_symlink():
-                        return self.send_error(404)
-                    data = path.read_bytes()
+                    data = read(name[1:])
                     mime = "image/png" if name.endswith(".png") else "application/json"
                 else:
                     return self.send_error(404)
-            except OSError:
+            except (OSError, KeyError, TypeError, ValueError):
                 return self.send_error(404)
             self.send_response(200)
             self.send_header("Content-Type", mime)

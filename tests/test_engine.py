@@ -1,26 +1,36 @@
 import gzip
 import io
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import nbtlib as nbt
 import numpy as np
 from PIL import Image
-from build_everything import Scene, state, noise, surface, gradient, random_field
+
+from build_everything import Scene, gradient, noise, random_field, state, surface
 from build_everything.project import build
-from build_everything.verify import audit, digest
 from build_everything.registry import BLOCKS
 from build_everything.render import VIEWS
+from build_everything.survival import category
+from build_everything.vanilla import CATALOG
+from build_everything.verify import audit, digest
 
 
 class Engine(unittest.TestCase):
     def test_registry(self):
         self.assertEqual(
-            (len(BLOCKS), sum(len(b[1]) for b in BLOCKS.values())), (1095, 27866)
+            (len(BLOCKS), sum(len(b[1]) for b in BLOCKS.values())), (1003, 24135)
         )
         self.assertEqual(state("oak_log"), "minecraft:oak_log[axis=y]")
         self.assertEqual(state("oak_log[axis=x]"), "minecraft:oak_log[axis=x]")
+        self.assertEqual(state("grass"), "minecraft:grass")
+        for later_block in ("short_grass", "tuff_bricks", "chiseled_tuff"):
+            with (
+                self.subTest(block=later_block),
+                self.assertRaisesRegex(ValueError, "unknown ID"),
+            ):
+                state(later_block)
         for name, (keys, rows, _) in BLOCKS.items():
             for row in rows:
                 raw = name + (
@@ -44,7 +54,7 @@ class Engine(unittest.TestCase):
             with (
                 self.subTest(bad=bad),
                 self.assertRaisesRegex(
-                    (TypeError, ValueError), r"Java 1.21.4 at \(3, 4, 5\)"
+                    (TypeError, ValueError), r"Java 1.20.1 at \(3, 4, 5\)"
                 ),
             ):
                 s.put((3, 4, 5), bad)
@@ -67,11 +77,11 @@ class Engine(unittest.TestCase):
             ["stone", "gold_block"],
             gradient(np.arange(3)[:, None, None], [2]),
         )
-        self.assertEqual(s.native.block_count(), 26)
+        self.assertEqual(np.count_nonzero(s.snapshot()[0]), 26)
         self.assertEqual(s.get((1, 0, 0)), "minecraft:gold_block")
         self.assertEqual(s.get((0, 0, 0)), "minecraft:air")
         self.assertEqual(s.get((100, 0, 0)), "minecraft:air")
-        self.assertEqual(s.clip((1, -1, -1), (1, 1, 1)).native.block_count(), 9)
+        self.assertEqual(np.count_nonzero(s.snapshot()[0][2, :, :]), 9)
 
     def test_fields(self):
         x = np.arange(-5, 15)
@@ -84,7 +94,7 @@ class Engine(unittest.TestCase):
     def test_build_and_rollback(self):
         with TemporaryDirectory() as folder:
             dest = Path(folder) / "current"
-            info = build("examples/minimal.py", dest, size=192)
+            info = build("examples/minimal.py", dest, size=192, site="air")
             self.assertEqual(info["blocks"], 17)
             self.assertEqual(list(info["views"]), ["front", "right", "top", "angle"])
             for name in info["views"]:
@@ -99,6 +109,13 @@ class Engine(unittest.TestCase):
             cellmap, palette, _ = snapshot
             self.assertIn("facing=west", palette[cellmap[3, 1, 1]])
             root = nbt.File.parse(io.BytesIO(gzip.decompress(data)))
+            self.assertEqual(root["MinecraftDataVersion"], 3465)
+            root["MinecraftDataVersion"] = nbt.Int(4189)
+            wrong_version = io.BytesIO()
+            root.write(wrong_version)
+            with self.assertRaisesRegex(ValueError, "MinecraftDataVersion 3465"):
+                audit(gzip.compress(wrong_version.getvalue()))
+            root["MinecraftDataVersion"] = nbt.Int(3465)
             root["Regions"]["Main"]["BlockStatePalette"][1]["Name"] = nbt.String(
                 "minecraft:stoon"
             )
@@ -112,7 +129,7 @@ class Engine(unittest.TestCase):
                 Path("examples/minimal.py").read_text().replace('"stone"', '"stoon"')
             )
             with self.assertRaisesRegex(ValueError, "stoon"):
-                build(script, dest, size=192)
+                build(script, dest, size=192, site="air")
             self.assertEqual(dest.resolve(), old)
             self.assertEqual((dest / "scene.litematic").read_bytes(), data)
             new = build(
@@ -121,6 +138,7 @@ class Engine(unittest.TestCase):
                 views={"left": VIEWS["left"], "study": (28, 35, 1.1)},
                 clip=(0, 0, -1, 2, 1, 1),
                 size=192,
+                site="air",
             )
             self.assertNotEqual(dest.resolve(), old)
             self.assertEqual(info["sha256_scene"], new["sha256_scene"])
@@ -144,11 +162,24 @@ class Engine(unittest.TestCase):
 
         with TemporaryDirectory() as dst:
             s = Scene()
-            self.assertEqual(render(s, dst, views={"empty": (0, 0, 1)}, size=64), 0)
+            empty = s.commit(site="air")
+            self.assertEqual(render(empty, dst, views={"empty": (0, 0, 1)}, size=64), 0)
             with self.assertRaises(ValueError):
-                render(s, dst, views={"wrong": (0, 0, 1e-100)})
-            for i, key in enumerate(list(BLOCKS)[:196]):
-                s.put((i, 0, 0), key)
+                render(empty, dst, views={"wrong": (0, 0, 1e-100)})
+            full_blocks = [
+                key
+                for key, entry in CATALOG.items()
+                if entry[1] == "Block" and category(key) == "candidate"
+            ]
+            self.assertGreater(len(full_blocks), 128)
+            s.paint(
+                [(i - 80, 0, 3) for i in range(len(full_blocks))],
+                full_blocks,
+                list(range(len(full_blocks))),
+            )
+            verified = s.commit(site="air")
             path = Path(dst) / "many.schem"
-            s.native.save_to_file(str(path))
-            verify_sponge(path, s.snapshot())
+            verified.export(path)
+            data = nbt.load(path)["Schematic"]["Blocks"]["Data"]
+            self.assertTrue(any(byte < 0 for byte in data))
+            verify_sponge(path, verified.snapshot())
