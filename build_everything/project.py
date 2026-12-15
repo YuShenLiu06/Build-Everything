@@ -33,10 +33,13 @@ def script_scene(path, params):
 
 def build(script, out="out", params=None, views=None, size=960, clip=None):
     start = perf_counter()
+    if params is not None and type(params) is not dict:
+        raise TypeError("--params expects a JSON object")
     scene = script_scene(script, params or {})
     snapshot = scene.snapshot()
     modeled = perf_counter()
-    out = Path(out).absolute()
+    out = Path(out)
+    out = out.parent.resolve() / out.name
     if out.exists() and not out.is_symlink():
         raise ValueError(f"{out} already exists. Choose a new output name.")
     store = out.with_name(out.name + ".runs")

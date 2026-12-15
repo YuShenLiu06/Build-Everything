@@ -126,3 +126,29 @@ class Engine(unittest.TestCase):
             self.assertEqual(info["sha256_scene"], new["sha256_scene"])
             self.assertTrue((old / "angle.png").is_file())
             self.assertTrue((dest / "study.png").is_file())
+
+    def test_strict_arrays(self):
+        s = Scene()
+        for pos, idx in (
+            ([(True, 0, 0), (3, 4, 5)], [0, 1]),
+            ([(1, 0, 0), (3, 4, 5)], [False, 1]),
+        ):
+            with self.assertRaises(TypeError):
+                s.paint(pos, ["stone", "water"], idx)
+        with self.assertRaises(ValueError):
+            s.brush((0, 0, 0), np.zeros((2, 2, 2), dtype=bool), "stoon")
+
+    def test_empty_and_varints(self):
+        from build_everything.render import render
+        from build_everything.verify import verify_sponge
+
+        with TemporaryDirectory() as dst:
+            s = Scene()
+            self.assertEqual(render(s, dst, views={"empty": (0, 0, 1)}, size=64), 0)
+            with self.assertRaises(ValueError):
+                render(s, dst, views={"wrong": (0, 0, 1e-100)})
+            for i, key in enumerate(list(BLOCKS)[:196]):
+                s.put((i, 0, 0), key)
+            path = Path(dst) / "many.schem"
+            s.native.save_to_file(str(path))
+            verify_sponge(path, s.snapshot())

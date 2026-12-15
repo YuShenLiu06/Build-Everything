@@ -155,6 +155,27 @@ def tower(s, x, z, y, r, h, seed):
     spire(s, x, y + h, z, r + 2, seed)
 
 
+def pillar(s, x, y, z):
+    """A full-height projection with a foot and a capital."""
+    s.box((x - 1, y, z), (x + 1, y + 1, z), MASONRY[3])
+    s.box((x, y + 2, z), (x, y + 10, z), MASONRY[6])
+    s.put((x, y + 9, z), MASONRY[5])
+    s.box((x - 1, y + 10, z), (x + 1, y + 11, z), MASONRY[4])
+
+
+def window(s, x, y, z, outward):
+    """Two-block bay on a Z-facing wall. Outward points north (-1) or south (+1)."""
+    for t in range(2):
+        s.box((x + t, y, z), (x + t, y + 5, z), "air")
+        s.box((x + t, y, z - outward), (x + t, y + 5, z - outward), "ochre_froglight")
+        s.put((x + t, y + 3, z), "dark_oak_planks")
+        s.put(
+            (x + t, y + 5, z),
+            f"stone_brick_stairs[facing={'west' if t == 0 else 'east'},half=top]",
+        )
+        s.put((x + t, y - 1, z + outward), "smooth_stone_slab[type=top]")
+
+
 def observatory(s, seed):
     s.box((-6, 54, -5), (21, 55, 13), MASONRY[7])
     s.box((-6, 56, -5), (21, 56, 13), MASONRY[4])
@@ -168,27 +189,10 @@ def observatory(s, seed):
                     s.put((x, 68 + j, z), "stone_bricks")
     for x in (-4, 1, 6, 11, 17):
         for z in (-4, 12):
-            s.box((x - 1, 57, z), (x + 1, 58, z), MASONRY[3])
-            s.box((x, 59, z), (x, 67, z), MASONRY[6])
-            s.put((x, 66, z), MASONRY[5])
-            s.box((x - 1, 67, z), (x + 1, 68, z), MASONRY[4])
+            pillar(s, x, 57, z)
     for x in (-2, 3, 9, 14):
         for z in (-3, 11):
-            for t in range(2):
-                s.box((x + t, 60, z), (x + t, 65, z), "air")
-                s.box(
-                    (x + t, 60, z + (1 if z < 0 else -1)),
-                    (x + t, 65, z + (1 if z < 0 else -1)),
-                    "ochre_froglight",
-                )
-                s.put((x + t, 63, z), "dark_oak_planks")
-                s.put(
-                    (x + t, 65, z),
-                    f"stone_brick_stairs[facing={'west' if t == 0 else 'east'},half=top]",
-                )
-                s.put(
-                    (x + t, 59, z + (1 if z > 0 else -1)), "smooth_stone_slab[type=top]"
-                )
+            window(s, x, 60, z, 1 if z > 0 else -1)
     for side in (-4, 18):
         for z in (0, 4, 8):
             s.box((side, 60, z), (side, 65, z + 1), "orange_stained_glass")

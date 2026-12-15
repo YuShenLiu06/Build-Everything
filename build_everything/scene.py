@@ -38,6 +38,17 @@ def grid(low, high):
     return np.ix_(*(np.arange(i, j + 1) for i, j in zip(a, b)))
 
 
+def integer_array(raw):
+    if not isinstance(raw, np.ndarray):
+        values = np.asarray(raw, dtype=object)
+        for i, value in enumerate(values.flat):
+            if type(value) is bool or not isinstance(value, Integral):
+                raise TypeError(
+                    f"{VERSION}: element {i} is {value!r}, expected integer"
+                )
+    return np.asarray(raw)
+
+
 class Scene:
     """One native schematic. Insert individual blocks or indexed batches."""
 
@@ -66,20 +77,17 @@ class Scene:
 
     def paint(self, positions, palette, indices=None):
         """Paint Nx3 integer positions with a string or a palette and N indices."""
-        pos = np.asarray(positions)
+        pos = integer_array(positions)
         if pos.ndim != 2 or pos.shape[1] != 3 or pos.dtype.kind not in "iu":
             raise TypeError(
                 f"{VERSION}: expected N×3 integer positions, got {pos.shape} {pos.dtype}"
             )
-        if not len(pos):
-            return
-        if pos.max() > 30000000 or pos.min() < -30000000:
+        if len(pos) and (pos.max() > 30000000 or pos.min() < -30000000):
             raise ValueError(f"{VERSION}: positions outside ±30000000")
         if indices is None:
-            return set_blocks_array(
-                self.native, pos, state(palette, tuple(pos[0].tolist()))
-            )
-        idx = np.asarray(indices)
+            value = state(palette, tuple(pos[0].tolist()) if len(pos) else "palette")
+            return set_blocks_array(self.native, pos, value) if len(pos) else 0
+        idx = integer_array(indices)
         if (
             isinstance(palette, str)
             or not isinstance(palette, (list, tuple))
@@ -101,7 +109,7 @@ class Scene:
             names.append(
                 state(block, pos[found[0]].tolist() if len(found) else f"palette[{i}]")
             )
-        return set_blocks_array(self.native, pos, names, idx)
+        return set_blocks_array(self.native, pos, names, idx) if len(pos) else 0
 
     def brush(self, origin, mask, palette, index=None):
         """Apply a 3D boolean mask. Index can be a broadcastable integer field."""
@@ -109,7 +117,11 @@ class Scene:
         if mask.dtype.kind != "b" or mask.ndim != 3:
             raise TypeError(f"{VERSION}: expected a boolean XYZ mask")
         pos = np.argwhere(mask) + point(origin)
-        idx = None if index is None else np.broadcast_to(index, mask.shape)[mask]
+        idx = (
+            None
+            if index is None
+            else np.broadcast_to(integer_array(index), mask.shape)[mask]
+        )
         return self.paint(pos, palette, idx)
 
     def get(self, xyz):
@@ -125,8 +137,6 @@ class Scene:
 
     def snapshot(self):
         """Copy the current grid (indices, canonical palette, origin)."""
-        if not self.native.block_count():
-            raise ValueError(f"{VERSION}: scene contains no visible blocks")
         if json.loads(self.native.region_names_json()) != ["Main"]:
             raise ValueError("Use one Main region per build")
         ids, names, origin = region_array(self.native)

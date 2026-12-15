@@ -31,7 +31,15 @@ def decode(blob):
     def fail(reason):
         raise ValueError(f"{VERSION} invalid .litematic: {reason}")
 
-    if root.get("Version") != 7 or root.get("MinecraftDataVersion") != DATA_VERSION:
+    if (
+        any(
+            type(root.get(k)) is not nbt.Int
+            for k in ("Version", "MinecraftDataVersion", "SubVersion")
+        )
+        or root["SubVersion"] != 1
+        or root["Version"] != 7
+        or root["MinecraftDataVersion"] != DATA_VERSION
+    ):
         fail("expected format 7 and MinecraftDataVersion 4189")
     if list(root["Regions"]) != ["Main"]:
         fail("expected one Main region")
@@ -52,6 +60,13 @@ def decode(blob):
     x, y, z = vector("Size")
     if min(x, y, z) < 1:
         fail("expected positive axis lengths")
+    meta = root["Metadata"]
+    if (
+        meta["RegionCount"] != 1
+        or meta["TotalVolume"] != x * y * z
+        or tuple(meta["EnclosingSize"][axis] for axis in "xyz") != (x, y, z)
+    ):
+        fail("RegionCount, EnclosingSize or TotalVolume mismatch")
     palette = []
     for i, tag in enumerate(region["BlockStatePalette"]):
         name = tag["Name"]
@@ -84,6 +99,8 @@ def decode(blob):
     cells = ((words[idx] >> shift) | (words[idx + 1] << (64 - shift))) & (
         (1 << bits) - 1
     )
+    if np.count_nonzero(cells) != meta["TotalBlocks"]:
+        fail("TotalBlocks mismatch")
     if cells.max() >= len(palette):
         fail("out-of-range palette index")
     return cells.reshape(y, z, x).transpose(2, 0, 1).astype(np.uint32), palette, origin
@@ -98,18 +115,39 @@ def audit(blob, expected=None):
 
 def verify_sponge(path, expected):
     """Sponge renumbers local coordinates. Compare its offset, palette and cells."""
-    import nucleation as rust
-    from nucleation.arrays import region_array
-
     root = nbt.load(path)["Schematic"]
     if root["DataVersion"] != DATA_VERSION or root["Version"] != 3:
         raise ValueError("Expected Java 1.21.4 Sponge v3")
     offset = tuple(map(int, root["Offset"]))
-    ids, names, _ = region_array(rust.Schematic.load_from_file(str(path)))
-    actual = (
-        ids,
-        [state(n, f"Sponge palette[{i}]") for i, n in enumerate(names)],
-        offset,
-    )
-    if digest(actual) != digest(expected):
+    shape = tuple(int(root[k]) for k in ("Width", "Height", "Length"))
+    blocks = root["Blocks"]
+    palette = blocks["Palette"]
+    names = [None] * len(palette)
+    for raw, idx in palette.items():
+        if (
+            not 0 <= idx < len(names)
+            or names[idx] is not None
+            or state(raw, f"Sponge palette[{idx}]") != raw
+        ):
+            raise ValueError(f"Invalid Sponge palette entry {idx} {raw}")
+        names[idx] = raw
+    buf = np.asarray(blocks["Data"], dtype=np.int8).view(np.uint8)
+    if np.any(buf >= 128):
+        values = []
+        value = shift = 0
+        for byte in buf.tolist():
+            value |= (byte & 127) << shift
+            if byte < 128:
+                values.append(value)
+                value = shift = 0
+            else:
+                shift += 7
+                if shift > 28:
+                    raise ValueError("Oversized Sponge VarInt")
+        if shift:
+            raise ValueError("Truncated Sponge VarInt")
+        buf = np.array(values, dtype=np.uint32)
+    x, y, z = shape
+    ids = buf.reshape(y, z, x).transpose(2, 0, 1)
+    if ids.max() >= len(names) or digest((ids, names, offset)) != digest(expected):
         raise ValueError("Sponge roundtrip differs in position or block state")

@@ -39,7 +39,9 @@ def prepare(download=False):
     jar = Path(os.environ.get("BE_PACK", CACHE / "1.21.4.jar"))
     if not jar.exists() and "BE_PACK" not in os.environ:
         if not download:
-            raise FileNotFoundError("Missing local Java assets. Run python -m build_everything setup or set BE_PACK")
+            raise FileNotFoundError(
+                "Missing local Java assets. Run python -m build_everything setup or set BE_PACK"
+            )
         url = f"https://piston-data.mojang.com/v1/objects/{JAR_HASH}/client.jar"
         with urllib.request.urlopen(url, timeout=60) as response:
             data = response.read()
@@ -69,9 +71,12 @@ def render(scene, folder, views=None, size=960):
         if (
             len(view) != 3
             or not all(type(i) in (int, float) and np.isfinite(i) for i in view)
-            or view[2] <= 0
+            or not 1e-6 <= view[2] <= 1e6
+            or any(abs(v) > 1e8 for v in view[:2])
         ):
-            raise ValueError("camera expects finite yaw, elevation and positive zoom")
+            raise ValueError(
+                "camera expects finite yaw and elevation within ±1e8, zoom 1e-6..1e6"
+            )
     _, palette, _ = scene.snapshot()
     exe, jar = prepare()
     pack = resources(jar)
@@ -83,10 +88,18 @@ def render(scene, folder, views=None, size=960):
     cfg.set_ambient_occlusion(True)
     cfg.set_ao_intensity(0.85)
     cfg.set_greedy_meshing(False)
+    if not scene.native.block_count():
+        header = struct.pack("<6I", 0, 0, 0, 0, size, len(views))
+        return frames(
+            exe,
+            header + np.asarray(list(views.values()), dtype="<f4").tobytes(),
+            folder,
+            views,
+            size,
+            0,
+        )
     mesh = rust.RawMeshExport.create(scene.native, pack, cfg)
     nv, nt = mesh.vertex_count(), mesh.triangle_count()
-    if not nt:
-        raise ValueError("No visible triangles")
 
     def attr(name, stride):
         buf = np.empty(nv * stride, dtype="<f4")
@@ -117,6 +130,10 @@ def render(scene, folder, views=None, size=960):
             texture.tobytes(),
         ]
     )
+    return frames(exe, body, folder, views, size, nt)
+
+
+def frames(exe, body, folder, views, size, nt):
     result = subprocess.run(
         [exe], input=body, stdout=subprocess.PIPE, check=True
     ).stdout

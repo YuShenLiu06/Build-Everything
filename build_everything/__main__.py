@@ -1,0 +1,139 @@
+"""Build Everything. Run trusted Python designs against Minecraft Java 1.21.4."""
+
+import argparse
+import inspect
+import json
+from pathlib import Path
+import sys
+import traceback
+
+from . import Scene, grid, surface, state, describe, noise, random_field, gradient
+from .project import build
+from .render import prepare, VIEWS
+from .verify import audit, digest
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="action", required=True)
+    sub.add_parser("setup", help="compile Rust and cache verified Java resources")
+    b = sub.add_parser(
+        "build", help="execute a Python build() and publish local artifacts"
+    )
+    b.add_argument("script", type=Path)
+    b.add_argument("-o", "--out", default="out")
+    b.add_argument("--params", type=json.loads, default={})
+    b.add_argument("--size", type=int, default=960)
+    b.add_argument("--views", nargs="+", choices=VIEWS)
+    b.add_argument("--camera", type=float, nargs=3, metavar=("YAW", "PITCH", "ZOOM"))
+    b.add_argument(
+        "--clip", type=int, nargs=6, metavar=("X1", "Y1", "Z1", "X2", "Y2", "Z2")
+    )
+    info = sub.add_parser("info", help="look up a tool or a block")
+    info.add_argument("name", nargs="?")
+    info.add_argument("--block")
+    verify = sub.add_parser(
+        "audit", help="re-read a v7 artifact without loading its author's code"
+    )
+    verify.add_argument("file", type=Path)
+    verify.add_argument(
+        "--save", type=Path, help="create a new verified copy, never overwrite"
+    )
+    view = sub.add_parser("watch", help="serve the current PNGs on loopback")
+    view.add_argument("path", nargs="?", default="out")
+    view.add_argument("--port", type=int, default=8765)
+    send = sub.add_parser(
+        "submit", help="queue non-air cells to an isolated local GDMC test server"
+    )
+    send.add_argument("file", type=Path)
+    send.add_argument("--offset", nargs=3, type=int, required=True)
+    send.add_argument("--port", type=int, required=True)
+    sub.add_parser("status").add_argument("job")
+    read = sub.add_parser("read", help="read a local GDMC box")
+    read.add_argument("box", type=int, nargs=6)
+    read.add_argument("--port", type=int, required=True)
+    a = p.parse_args()
+    if a.action == "setup":
+        return dict(zip(("renderer", "vanilla"), map(str, prepare(download=True))))
+    if a.action == "info":
+        if a.block:
+            return describe(a.block)
+        tools = {
+            fn.__name__: fn
+            for fn in (
+                Scene.put,
+                Scene.box,
+                Scene.paint,
+                Scene.brush,
+                Scene.clip,
+                Scene.snapshot,
+                Scene.get,
+                grid,
+                noise,
+                gradient,
+                surface,
+                random_field,
+                state,
+            )
+        }
+        if not a.name:
+            return {
+                "tools": list(tools),
+                "examples": ["examples/minimal.py", "examples/island.py"],
+            }
+        fn = tools[a.name]
+        return {
+            "signature": fn.__name__ + str(inspect.signature(fn)),
+            "description": inspect.getdoc(fn),
+        }
+    if a.action == "build":
+        views = {k: VIEWS[k] for k in a.views or []}
+        if a.camera:
+            views["custom"] = tuple(a.camera)
+        return build(a.script, a.out, a.params, views or None, a.size, a.clip)
+    if a.action == "audit":
+        data = a.file.read_bytes()
+        checked = audit(data)
+        if a.save:
+            with a.save.open("xb") as fp:
+                fp.write(data)
+        return dict(
+            sha256_scene=digest(checked),
+            shape=checked[0].shape,
+            origin=checked[2],
+            verified=True,
+        )
+    if a.action == "watch":
+        from .viewer import watch
+
+        return watch(a.path, a.port)
+    from .bridge import enqueue, status, check_server, read_region
+
+    if a.action == "submit":
+        return enqueue(a.file, a.port, a.offset)
+    if a.action == "status":
+        return status(a.job)
+    check_server(a.port)
+    return read_region(a.port, a.box[:3], a.box[3:])
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(), ensure_ascii=False))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except Exception as exc:
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = [
+            f"{f.filename}:{f.lineno}"
+            for f in frames
+            if "/build_everything/" not in f.filename and not f.filename.startswith("<")
+        ]
+        print(
+            json.dumps(
+                dict(error=str(exc), type=type(exc).__name__, location=where[-2:]),
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        sys.exit(1)
