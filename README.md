@@ -2,7 +2,7 @@
 
 给 AI 一句描述或一张参考图，让它用 Python 设计 **Minecraft Java 1.20.1** 建筑。AI 可以看渲染图、读校验报告、改代码，再从同一份方块场景导出 Litematica 投影。
 
-[快速开始](#快速开始) · [山阵号](#山阵号) · [浮岛钟楼](#浮岛钟楼) · [实时观察](#打开实时观察器)
+[快速开始](#快速开始) · [AI 技能](.agents/skills/build-everything/SKILL.md) · [山阵号](#山阵号) · [浮岛钟楼](#浮岛钟楼) · [实时观察](#打开实时观察器)
 
 ## 山阵号
 
@@ -29,7 +29,7 @@ AI 从一张《战锤 40,000》山阵号（Phalanx）的参考图出发，用 Py
 python -m build_everything view --history out.runs --open
 ```
 
-只有带构建收据的单版投影时，改用 `python -m build_everything view out/scene.litematic --open`。需要无头截图时用 [Rust 相机](docs/observer.md)。[工具清单](.agents/skills/build-everything/SKILL.md) 与 `python -m build_everything info view` 也提供 Mac 原生窗口入口。
+只有带构建收据的单版投影时，改用 `python -m build_everything view out/scene.litematic --open`。需要无头截图时用 [Rust 相机](docs/observer.md)。用 `python -m build_everything info view` 查看如何打开 Mac 原生窗口。
 
 ## 浮岛钟楼
 
@@ -59,7 +59,7 @@ python -m build_everything view --history out.runs --open
 
 ### 写自己的工具
 
-模型负责理解意图和编写可信脚本。项目提供笔刷、蒙版、分轴噪声、渐变和调色板，也允许模型从零写函数、类或可复用模块。建筑风格由创作者决定，[美学引导](skills/architecture-advice/SKILL.md) 按需阅读。
+模型负责理解意图和编写可信脚本。项目提供笔刷、蒙版、分轴噪声、渐变和调色板，也允许模型从零写函数、类或可复用模块。建筑风格由创作者决定，[美学引导](.agents/skills/build-everything/references/architecture-advice.md) 按需阅读。
 
 例如，把一段拱券写成函数，连续调用时让相邻拱门共用立柱。将下面的代码保存为 `arch.py`，环境准备好后执行 `python -m build_everything build arch.py --site air`。
 
@@ -167,4 +167,4 @@ python -m build_everything status JOB
 
 桥接服务复查完整数据、三格边界与实体，客户端在 40 刻后逐格回读。工具不会自动创建世界、接受 EULA 或回滚部分写入。
 
-[分层与渐变](docs/island.md) · [网页性能与测量](docs/webgl.md) · [AI 使用入口](SKILL.md)
+[分层与渐变](docs/island.md) · [网页性能与测量](docs/webgl.md)
