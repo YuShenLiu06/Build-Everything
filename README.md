@@ -2,17 +2,28 @@
 
 给 AI 一句描述或一张参考图，让它用 Python 设计 **Minecraft Java 1.20.1** 建筑。AI 可以看渲染图、读校验报告、改代码，再从同一份方块场景导出 Litematica 投影。
 
-[快速开始](#快速开始) · [写自己的工具](#写自己的工具) · [复现三版浮岛](#复现三版浮岛)
+[快速开始](#快速开始) · [山阵号](#山阵号) · [浮岛钟楼](#浮岛钟楼) · [实时观察](#打开实时观察器)
+
+## 山阵号
+
+![山阵号全舰斜后方视角，黑金环形舰体托起中央教堂，蓝色尾焰向左延伸](assets/readme/phalanx.webp)
+
+**1,012,884 个方块 · 379 × 250 × 491 格**（X、Y、Z，含尾焰）
+
+AI 从一张《战锤 40,000》山阵号（Phalanx）的参考图出发，用 Python 生成环形舰体，并补全[舰底](assets/readme/phalanx-keel.webp)与教堂内部。舰尾两侧各有 8 台推进器，16 道尾焰都由方块搭成。星空与辉光是展示图的渲染效果。
 
 <p align="center">
-  <img src="assets/readme/island-v3.png" width="600" alt="雪岭下的浮岛钟楼，铜绿屋顶、金色钟面与深板岩岛底">
+  <img src="assets/readme/phalanx-basilica.webp" width="49%" alt="舰顶教堂入口，红毯通向金色圆窗下的拱门">
+  <img src="assets/readme/phalanx-nave.webp" width="49%" alt="教堂主厅，红毯穿过两列灯柱，尽头是黑金拳徽">
 </p>
 
-**浮岛钟楼 v3** · Rust 无头渲染，水平转角 45°、俯角 30°。在独立的 Java 1.20.1 测试世界用原版结构模板放置后，读回的 **36,646 个非空气方块**与投影逐格比对，坐标和状态差异为 **0**。
+**从入口到主厅** · 沿左图的红毯穿过拱门，就能看到右图中吊灯下的黑金拳徽。两张图均由 Rust 透视相机渲染。
+
+写入 Java 1.20.1 离线存档时，整舰上移 64 格。用 Python 和原版 Java 编解码器分别读回 **534 个区块**，按这一偏移与投影逐格核对，方块位置和状态均为 **零差异**。
 
 ## 打开实时观察器
 
-用户想进入建筑、穿墙飞行或回看改动时，运行 **`view`**。Rust 生成场景网格，浏览器通过 WebGL2 在本机 GPU 上绘制，移动时无需请求新画面。先按[快速开始](#快速开始)生成场景，然后执行以下命令。
+用 **`view`** 进入建筑、穿墙飞行或回看改动。Rust 生成场景网格，浏览器通过 WebGL2 在本机 GPU 上绘制，移动时无需请求新画面。山阵号在此仅作展示。要自己试飞，可以按[快速开始](#快速开始)生成浮岛钟楼，再运行以下命令。
 
 ```sh
 python -m build_everything view --history out.runs --open
@@ -20,7 +31,13 @@ python -m build_everything view --history out.runs --open
 
 只有带构建收据的单版投影时，改用 `python -m build_everything view out/scene.litematic --open`。需要无头截图时用 [Rust 相机](docs/observer.md)。[工具清单](.agents/skills/build-everything/SKILL.md) 与 `python -m build_everything info view` 也提供 Mac 原生窗口入口。
 
-## 从钟面走进钟机厅
+## 浮岛钟楼
+
+<p align="center">
+  <img src="assets/readme/island-v3.png" width="600" alt="雪岭下的浮岛钟楼，铜绿屋顶、金色钟面与深板岩岛底">
+</p>
+
+**浮岛钟楼 v3** · Rust 无头渲染，水平转角 45°、俯角 30°。在独立的 Java 1.20.1 测试世界用原版结构模板放置后，读回的 **36,646 个非空气方块**与投影逐格比对，坐标和状态差异为 **0**。
 
 <p align="center">
   <img src="assets/readme/clockwork-hall.png" width="520" alt="钟机厅里的铜齿轮、金色轮轴、悬链摆锤和木制回廊">
@@ -36,7 +53,7 @@ python -m build_everything view --history out.runs --open
 
 **同机位剖切** · 左侧 v2 共 75,451 格。右侧 v3 只挖山体与岛体，保留建筑、地表和支撑，净省 **38,805 格（51.4%）**。[查看选区与保护规则](docs/hollow.md)
 
-以上图片来自项目的离线渲染器和 WebGL 观察器。实服验证依据是存档中的方块数据。
+浮岛图片来自 Rust 离线渲染器和 WebGL 观察器。实服核验依据是存档中的方块数据。
 
 ## 三项设计原则
 
@@ -81,7 +98,7 @@ Rust 库 Nucleation 管理方块场景并提取模型，[无头光栅器](native
 
 ## 快速开始
 
-以下命令适用于当前 `main`。版本 `0.1.0` 保留原有 CLI，使用新增的 `view` 命令请获取当前分支。本项目已在 macOS arm64、Python 3.12、JDK 21 和支持 Rust 2021 的工具链上运行。在仓库根目录执行以下命令。
+以下命令适用于 `0.1.1` 和当前 `main`。本项目已在 macOS arm64、Python 3.12、JDK 21 和支持 Rust 2021 的工具链上运行。在仓库根目录执行以下命令。
 
 ```sh
 python3.12 -m venv .venv
