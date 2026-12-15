@@ -1,10 +1,77 @@
 # Build Everything
 
-面向能读写 Python 的 AI。当前唯一目标为 Minecraft Java **1.20.1**。参考图或描述由创作者或多模态模型理解，项目执行任意可信设计脚本。默认无头，Rust 的 Nucleation 保存方块、提取模型并导出，Rust 光栅器输出 PNG。没有内置图生楼模型、Axiom 或游戏客户端依赖。
+给 AI 一句描述或一张参考图，让它用 Python 设计 **Minecraft Java 1.20.1** 建筑。AI 可以看渲染图、读校验报告、改代码，再从同一份方块场景导出 Litematica 投影。
 
-## 运行
+[快速开始](#快速开始) · [写自己的工具](#写自己的工具) · [复现三版浮岛](#复现三版浮岛)
 
-本机使用 Python 3.12、JDK 21、Rust 2021 和 macOS arm64。首次准备需联网取得依赖及 Mojang 文件。也可将 `BE_PACK` 和 `BE_SERVER` 指向本地 1.20.1 原版客户端和服务端 JAR 的绝对路径，程序会复核校验和。仓库和 Git bundle 不含原版 JAR、纹理或缓存网格。
+<p align="center">
+  <img src="assets/readme/island-v3.png" width="600" alt="雪岭下的浮岛钟楼，铜绿屋顶、金色钟面与深板岩岛底">
+</p>
+
+**浮岛钟楼 v3** · Rust 无头渲染，水平转角 45°、俯角 30°。在独立的 Java 1.20.1 测试世界用原版结构模板放置后，读回的 **36,646 个非空气方块**与投影逐格比对，坐标和状态差异为 **0**。
+
+## 从钟面走进钟机厅
+
+<p align="center">
+  <img src="assets/readme/clockwork-hall.png" width="520" alt="钟机厅里的铜齿轮、金色轮轴、悬链摆锤和木制回廊">
+</p>
+
+**室内透视** · AI 在 v2 的空气格中选取机位，Rust 相机从大厅拍向齿轮。v3 保留了这套内饰。[查看取景方法](docs/interior.md)
+
+![WebGL 观察器用绿色、红色和黄色轮廓标出钟机厅相对空厅的逐格变化](assets/readme/changes-v2.png)
+
+**按 H 看改动** · 从 v1 空厅到 v2 钟机厅，绿色 `+` 新增 260 格，红色 `−` 标出删除的 4 格，黄色 `~` 标出替换的 58 格。再按一次隐藏轮廓。
+
+![同一剖面，左侧为 v2 实心山体，右侧为 v3 保留一格岩壳的山体](assets/readme/terrain-section.png)
+
+**同机位剖切** · 左侧 v2 共 75,451 格。右侧 v3 只挖山体与岛体，保留建筑、地表和支撑，净省 **38,805 格（51.4%）**。[查看选区与保护规则](docs/hollow.md)
+
+以上图片来自项目的离线渲染器和 WebGL 观察器。实服验证依据是存档中的方块数据。
+
+## 三项设计原则
+
+### 写自己的工具
+
+模型负责理解意图和编写可信脚本。项目提供笔刷、蒙版、分轴噪声、渐变和调色板，也允许模型从零写函数、类或可复用模块。建筑风格由创作者决定，[美学引导](skills/architecture-advice/SKILL.md) 按需阅读。
+
+例如，把一段拱券写成函数，连续调用时让相邻拱门共用立柱。将下面的代码保存为 `arch.py`，环境准备好后执行 `python -m build_everything build arch.py --site air`。
+
+```python
+from build_everything import Scene
+
+def arch(s, x):
+    for dx in (-2, 2):
+        s.box((x + dx, 0, 0), (x + dx, 3, 0), "stone_bricks")
+    s.box((x - 2, 4, 0), (x + 2, 4, 0), "polished_andesite")
+    for dx in (-1, 1):
+        s.put((x + dx, 3, 0), "stone_bricks")
+
+def build(count=3):
+    scene = Scene()
+    for i in range(count):
+        arch(scene, i * 4)
+    return scene
+```
+
+入口只需提供返回 `Scene` 的 `build(**params)`。用 `python -m build_everything info` 发现工具，追加 `brush` 或 `--block oak_stairs` 查询参数和方块状态。项目没有内置图像生成建筑的模型，也不依赖 Axiom。
+
+### 在渲染和导出前强制校验
+
+写入时检查类型、坐标、目标版本的方块 ID、属性名和值。遇到不存在的方块直接报错，绝不用占位方块替代。一次编辑可同时搭好门、床及其支撑。提交时再检查多格占位、材料可得性、承托、重力和邻居更新，包括移除支撑后受影响的方块。
+
+例如，薄雪层下方为空气会报支撑错误，完整雪块可以悬空。已知违规或证据不足都会阻止新预览、网格和投影生成。上次成功版本保留。可按错误输出中的 `report_path` 查看场景坐标、原因和修复建议，修改脚本重跑。
+
+在 Python 中，`scene.commit(site="air")` 成功后返回 `Verified`，`verified.edit()` 开启独立编辑。公共渲染与导出只接受通过检查的内容。注册表包含 1,003 个方块 ID、24,135 个状态。光照、流体、红石时序及多步放置等仍有[覆盖边界](docs/survival.md)。
+
+### 用 Rust 快速看结果
+
+Rust 库 Nucleation 管理方块场景并提取模型，[无头光栅器](native/render.rs) 复用网格，输出正面、右侧、俯视和 30° 斜视四张 PNG。AI 也可以自由移动透视相机、穿墙、局部剖切，不需要游戏客户端或浏览器。
+
+在 macOS arm64 上用 v2 场景运行 [五轮独立进程测试](tools/check.py)，每轮生成四张 960 × 960 图。渲染阶段中位数 **3.73 秒**，含建模、校验和导出的全流程中位数 **12.12 秒**，范围 10.01–22.34 秒。交互观察器另用 Metal 或 WebGL2 驻留网格，转动相机无需重新构建。
+
+## 快速开始
+
+版本 `0.1.0` 已在 macOS arm64、Python 3.12、JDK 21 和支持 Rust 2021 的工具链上运行。在仓库根目录执行以下命令。
 
 ```sh
 python3.12 -m venv .venv
@@ -14,40 +81,49 @@ python -m build_everything setup
 python -m build_everything build examples/island.py --site air
 ```
 
-`--site air` 声明外部是空气。未知场地的缺失证据会阻断提交。任意脚本提供 `build(**params)` 返回 Scene。单点、整批写入都检查坐标、ID 和属性。一个 Scene 是原子编辑区，支持同批完成多格结构。提交时重查完整场景，包括被移除支撑影响的邻居。失败不出新图、网格或投影，之前的已通过版本可回看，旧件提交会被阻断。
+首次准备需联网获取依赖和 Mojang 文件。也可把 `BE_PACK`、`BE_SERVER` 分别设为本地 1.20.1 原版客户端和服务端 JAR 的绝对路径，程序会复核校验和。仓库不附带原版 JAR、纹理或缓存网格。
 
-```python
-from build_everything import Scene
+`--site air` 声明场景外为空气。场地未知且缺少必要证据时，提交会被阻止。只运行可信 Python 脚本，实验前可查阅[隔离与回退](docs/experiments.md)。
 
-def build(length=12):
-    s = Scene()
-    s.box((0, 0, 0), (length, 0, 4), "stone")
-    s.put((1, 1, 1), "oak_log[axis=x]")
-    return s
-```
+打开 `out/angle.png` 看斜视图。其余输出包括三张正交图、材料清单 `materials.json`、构建报告 `result.json`、`scene.litematic` 和 `scene.schem`。两种投影均独立读回坐标与属性。
 
-`python -m build_everything info` 查询已有工具，`info brush`、`info --block oak_stairs` 查询参数。可自由另写函数、类和模块。Python 直接调用用 `s.commit(site="air")` 取得 Verified，`verified.edit()` 返回独立编辑区。公共渲染、导出只接受已通过的内容。[原版证据、覆盖和诊断](docs/survival.md) 给出未证明的动态行为。失败时检查 stderr JSON 里的 report_path。
+- Litematica 使用格式 6、正尺寸单区 `Main`。Sponge 使用 v3。两者的 DataVersion 均为 3465。
+- 目前只处理方块状态，不含方块实体 NBT、实体和待执行刻。导入时核对原点、轴向和实际场地。需使用匹配 1.20.1 的 Litematica 和 MaLiLib，客户端加载尚未实测。
 
-## 成品与观察
+## 复现三版浮岛
 
-同一份场景产生 `out/scene.litematic`、`out/scene.schem`、`materials.json`、`result.json` 和四张 PNG。投影是正尺寸单 Main 区域、格式 6，Sponge 为 v3，DataVersion 均为 3465。两种格式都独立读回坐标和属性。未涵盖方块实体 NBT、实体与待执行刻。使用匹配 Java 1.20.1 的 Litematica 和 MaLiLib，导入时注意投影原点和正负方向，空地假设不能替代实际场地检查。未在客户端安装验证。
-
-四幅正交图依次从 +Z、+X、+Y 看向建筑，第四幅从水平角 45°、俯角 30° 观察。可使用 `--views left back`、`--camera -28 16 1.02` 或 `--clip -8 53 0 25 80 14`。剖切只改变 PNG。Y 朝上，透视相机 yaw 0 朝 −Z，90 朝 +X，pitch 向上为正。截图用 [Rust 透视相机](docs/observer.md)，静帧跟随用 `python -m build_everything watch out`。
+执行 `tools/demo.sh`，在新目录依次生成空厅、钟机厅和薄壳版。脚本仅生成本地成品，Apple Silicon 上还会构建原生观察器。要回看这三版，可以启动网页观察器。
 
 ```sh
-python -m build_everything.webgl --history out.runs --observatory-views --port 8757
-# 在另一个终端中使用同一环境。Mac 需要 Swift 和 Metal。
+tools/demo.sh
+python -m build_everything.webgl --history .build/demo.runs --observatory-views --port 8757
+```
+
+打开终端打印的本机地址。看快速开始生成的单版时，把历史路径换成 `out.runs`。macOS 也可用 Swift 和 Metal 打包自己的观察器。
+
+```sh
 python tools/mac.py out/scene.litematic .build/Studio.app --history out.runs
 open .build/Studio.app
 ```
 
-打开 [网页](http://127.0.0.1:8757/)，或双击本机生成的应用。观察器只读、无碰撞。WASD 移动，E/Q 升降，Shift 加速，方向键转头。Mac 可拖动、滚轮变焦，网页点击后可用鼠标，Esc 释放。1–5 分别到全景、门口、主厅、齿轮和星图。HUD 显示相机位置。按 `[` 或 `]` 回看并暂停跟随，L 回最新，F 定位改动附近。
+| 操作 | 控制 |
+| --- | --- |
+| 自由观察 | WASD 移动，E / Q 升降，Shift 加速，方向键转头。网页点击后用鼠标，Esc 释放。Mac 支持拖动与滚轮变焦 |
+| 场景机位 | 1–5 依次到全景、门口、主厅、齿轮和星图。Mac 上按 6 进入岩壳 |
+| 同机位回看 | `[` 和 `]` 翻页并暂停跟随，L 回到最新，F 定位改动，H 开关差异轮廓 |
 
-同一个输出名每次成功构建都在 `out.runs/history.json` 末尾增加版本，重渲相同内容也计次。相机移动、截帧和失败都不计。完整 `diff.json` 每行记录 [x,y,z,原状态,新状态]。索引约每 0.5 秒检查一次，网格按需加载，切换保留相机。使用受信的稳定构建目录。文件哈希用于检测变化，不能防止有本地写权限的代码同时伪造整个目录。Mac 应用绑定构建时的本地场景和缓存，移动工程后用上面命令重建。若目录名已存在，另选一个新 .app 名字。
+观察器只读、无碰撞，左上角显示相机坐标。每次成功构建追加一版，内容相同的重渲也计次。移动、截图和失败不计。观察器约每 0.5 秒检查索引，按需加载新网格并保留机位。每版的 `diff.json` 记录坐标、原状态和新状态。
 
-[网页性能与测量](docs/webgl.md) · [层次与渐变](docs/island.md) · [室内自动取景](docs/interior.md) · [选区节材](docs/hollow.md) · [隔离与回退](docs/experiments.md) · [可选美学引导](skills/architecture-advice/SKILL.md)
+<details>
+<summary>自定义机位、历史目录与本机缓存</summary>
 
-## 核验与可选入服
+四张正交图的前三张分别从 +Z、+X、+Y 看向建筑。构建参数可用 `--views left back`、`--camera -28 16 1.02` 或 `--clip -8 53 0 25 80 14`。剖切只改变图片。透视相机以 Y 向上，偏航 0° 朝 −Z，90° 朝 +X，俯仰向上为正。可用 [Rust 相机](docs/observer.md) 截图，或用 `python -m build_everything watch out` 跟随静帧。
+
+默认索引为 `out.runs/history.json`。请使用可信构建目录，文件哈希无法防止拥有写权限的程序同时篡改整个目录。Mac 应用绑定本机场景和缓存，移动工程后请用新的应用名重建。
+
+</details>
+
+## 测试与可选入服
 
 ```sh
 python -m unittest discover -s tests -v
@@ -55,10 +131,13 @@ python tools/check.py
 python -m build_everything check out/scene.litematic --site air
 ```
 
-[测试服桥](docs/bridge.md) 仅用于独立回环测试服。配置稳定校验环境和受控临时空地后，通过 `python -m build_everything submit out/scene.litematic --port 9000 --offset 0 100 0` 显式排队，`python -m build_everything status JOB` 查结果。服务端复查完整数据、三格边界和实体，客户端在 40 刻后逐格回读。没有自动连接、创建世界、接受 EULA 或回滚部分写入。模拟测试不构成真服验收。
+默认构建不连接服务器。上面的 v3 实测使用纯净 Fabric 测试服和原版结构模板。[可选测试服桥](docs/bridge.md) 是另一条仅限本机回环的路径，已做模拟测试。配置稳定校验环境和受控空地后才可显式排队。
 
-## 重建三版浮岛
+```sh
+python -m build_everything submit out/scene.litematic --port 9000 --offset 0 100 0
+python -m build_everything status JOB
+```
 
-运行 setup 后执行 `tools/demo.sh`，会在全新目录中生成空厅、带内饰和节材版。脚本只生成本地成品。Apple Silicon 上会额外构建一个绑定本机缓存的原生观察器。想单独重现同剖面对照，参阅[浮岛薄壳](docs/hollow.md)。
+桥接服务复查完整数据、三格边界与实体，客户端在 40 刻后逐格回读。工具不会自动创建世界、接受 EULA 或回滚部分写入。
 
-差异默认隐藏。按 H 查看当前版本相对上一版新增的绿色 +、原位置已删除的红色 −、替换的黄色 ~。再次按 H 关闭。F 只移动相机。原生版 6 键可以直达薄壳内部。Mac 先前已运行的旧二进制需要重新打开新程序才能取得新快捷键。网页的旧脚本只需刷新一次。正式索引记录的是在受信工程内构建成功的各版，离线回放无需游戏或服务器。
+[分层与渐变](docs/island.md) · [网页性能与测量](docs/webgl.md) · [AI 使用入口](SKILL.md)
