@@ -67,8 +67,8 @@ struct Pose {
 }
 final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
   var queue: MTLCommandQueue!
-  var light, glass, world, sky: MTLRenderPipelineState!
-  var glassDepth, depth: MTLDepthStencilState!
+  var wire, light, glass, world, sky: MTLRenderPipelineState!
+  var overlayDepth, glassDepth, depth: MTLDepthStencilState!
   var verts, idx: MTLBuffer!
   var tex, shadowMap: MTLTexture!
   var count = 0
@@ -92,6 +92,57 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
   var rendered = [Int: Int]()
   var hudChecks = [String: String]()
   var drag = false
+  var highlight = false
+  var lines: MTLBuffer?
+  var marks = 0
+  var request = 0
+  static func points(_ file: URL, _ version: Record) throws -> [Q] {
+    let raw = try Data(contentsOf: file)
+    guard let rows = try JSONSerialization.jsonObject(with: raw) as? [[Any]],
+      rows.count == version.added + version.removed + version.changed
+    else { throw Failure.changed }
+    var groups = [[Q](), [Q](), [Q]()]
+    for r in rows {
+      guard r.count == 5, let x = r[0] as? Int, let y = r[1] as? Int, let z = r[2] as? Int,
+        let a = r[3] as? String, let b = r[4] as? String
+      else { throw Failure.changed }
+      let k = b == "minecraft:air" ? 0 : a == "minecraft:air" ? 1 : 2
+      groups[k].append(Q(Float(x), Float(y), Float(z), [-1, 1, 0][k]))
+    }
+    guard groups.map({ $0.count }) == [version.removed, version.added, version.changed] else {
+      throw Failure.changed
+    }
+    return groups.flatMap { $0 }
+  }
+  func refreshHighlight() {
+    request += 1
+    lines = nil
+    marks = 0
+    dirty = true
+    guard highlight, current > 0, let root = root else { return }
+    let item = records[current - 1]
+    let serial = request
+    let d = device!
+    loader.async {
+      do {
+        let pts = try IslandView.points(root.appendingPathComponent(item.run + "/diff.json"), item)
+        let buffer =
+          pts.isEmpty
+          ? nil : d.makeBuffer(bytes: pts, length: pts.count * 16, options: .storageModeShared)
+        DispatchQueue.main.async {
+          guard self.request == serial else { return }
+          self.lines = buffer
+          self.marks = pts.count
+          self.dirty = true
+        }
+      } catch {
+        DispatchQueue.main.async {
+          self.note = "差异未加载"
+          self.dirty = true
+        }
+      }
+    }
+  }
   var records: [Record] = []
   var following = true, loading = false
   var selected = 0, current = 0
@@ -187,6 +238,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     }
   }
   func record() {
+    refreshHighlight()
     guard let path = logPath, current > 0 else { return }
     let line =
       "\(Date().timeIntervalSince1970) v\(current)/\(records.count) follow=\(following) blocks=\(loaded.blocks) xyz=\(camera.p) yaw=\(camera.yaw) pitch=\(camera.pitch)\n"
@@ -205,7 +257,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     hud.drawsBackground = true
     hud.backgroundColor = NSColor.black.withAlphaComponent(0.68)
     hud.isSelectable = false
-    hud.maximumNumberOfLines = 2
+    hud.maximumNumberOfLines = 3
     hud.lineBreakMode = .byClipping
     hud.translatesAutoresizingMaskIntoConstraints = false
     addSubview(hud)
@@ -223,7 +275,11 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       let v = records[current - 1]
       let mode = loading ? "载入中" : following ? "跟随" : "回看"
       hud.stringValue +=
-        "\n  v\(current) / 最新 v\(records.count)  ·  \(mode)  ·  \(loaded.blocks) 格    +\(v.added)  −\(v.removed)  改 \(v.changed)   [ ] 翻页  L 最新  F 定位  \(note)  "
+        "\n  v\(current) / 最新 v\(records.count)  ·  \(mode)  ·  \(loaded.blocks) 格    +\(v.added)  −\(v.removed)  改 \(v.changed)   [ ] 翻页  L 最新  F 定位  H 高亮  \(note)  "
+      if highlight {
+        hud.stringValue +=
+          "\n  v\(max(1,current-1)) → v\(current)   🟢 +\(v.added) 新增   🔴 −\(v.removed) 删除   🟡 ~\(v.changed) 替换   H 关闭  "
+      }
     }
   }
   override var acceptsFirstResponder: Bool { true }
@@ -233,6 +289,12 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       return
     }
     switch e.keyCode {
+    case 4:
+      if !e.isARepeat {
+        highlight.toggle()
+        refreshHighlight()
+      }
+    case 22: camera = Pose([-9.5, 50.5, -7.5, 315, 10, 88])
     case 33: pick(selected - 1, follow: false)
     case 30: pick(selected + 1, follow: false)
     case 37: pick(records.count, follow: true)
@@ -306,7 +368,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       p.fragmentFunction = lib.makeFunction(name: frag)
       if !light { p.colorAttachments[0].pixelFormat = colorPixelFormat }
       if frag == "worldFrag" { p.isAlphaToCoverageEnabled = true }
-      if frag == "glassFrag" {
+      if frag == "glassFrag" || frag == "outlineFrag" {
         let attachment = p.colorAttachments[0]!
         attachment.isBlendingEnabled = true
         attachment.sourceRGBBlendFactor = .sourceAlpha
@@ -317,6 +379,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       return try d.makeRenderPipelineState(descriptor: p)
     }
     world = try pipeline("worldVert", "worldFrag")
+    wire = try pipeline("outlineVert", "outlineFrag")
     glass = try pipeline("worldVert", "glassFrag")
     sky = try pipeline("skyVert", "skyFrag")
     light = try pipeline("shadowVert", "shadowCut", true)
@@ -326,6 +389,8 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     depth = d.makeDepthStencilState(descriptor: ds)
     ds.isDepthWriteEnabled = false
     glassDepth = d.makeDepthStencilState(descriptor: ds)
+    ds.depthCompareFunction = .always
+    overlayDepth = d.makeDepthStencilState(descriptor: ds)
     try install(Self.upload(d, data, package.groups))
     delegate = self
   }
@@ -451,15 +516,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     }
     dirty = false
     prevDrawable = drawableSize
-    var h = Float(drawableSize.height)
-    e.setRenderPipelineState(sky)
-    e.setFragmentBytes(&h, length: 4, index: 0)
-    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-    var u = camera.uniform(Float(drawableSize.width) / h)
-    e.setVertexBytes(&u, length: 64, index: 1)
-    e.setFragmentTexture(shadowMap, index: 1)
-    encode(e, world)
-    encode(e, glass)
+    drawScene(e)
     e.endEncoding()
     let number = frameID
     frameID += 1
@@ -480,6 +537,23 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     cmd.addCompletedHandler { _ in signal.signal() }
     cmd.present(surface)
     cmd.commit()
+  }
+  func drawScene(_ e: MTLRenderCommandEncoder) {
+    var h = Float(drawableSize.height)
+    e.setRenderPipelineState(sky)
+    e.setFragmentBytes(&h, length: 4, index: 0)
+    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    var u = camera.uniform(Float(drawableSize.width) / h)
+    e.setVertexBytes(&u, length: 64, index: 1)
+    e.setFragmentTexture(shadowMap, index: 1)
+    encode(e, world)
+    encode(e, glass)
+    if highlight, let lines = lines, marks > 0 {
+      e.setRenderPipelineState(wire)
+      e.setDepthStencilState(overlayDepth)
+      e.setVertexBuffer(lines, offset: 0, index: 0)
+      e.drawPrimitives(type: .line, vertexStart: 0, vertexCount: 24, instanceCount: marks)
+    }
   }
   func report() {
     var results: [String: Any] = [
@@ -538,6 +612,50 @@ final class Controller: NSObject, NSApplicationDelegate {
         view.benchmark = CommandLine.arguments[i + 1]
       }
       try view.prepare(package, data)
+      if CommandLine.arguments.contains("--probe") {
+        view.isPaused = true
+        view.begin(package)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+          view.highlight = true
+          view.refreshHighlight()
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            guard view.marks > 0 else { exit(2) }
+            let texture = MTLTextureDescriptor.texture2DDescriptor(
+              pixelFormat: .bgra8Unorm, width: 1056, height: 712, mipmapped: false)
+            texture.textureType = .type2DMultisample
+            texture.sampleCount = 4
+            texture.usage = .renderTarget
+            texture.storageMode = .private
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = view.device!.makeTexture(descriptor: texture)
+            texture.pixelFormat = .depth32Float
+            pass.depthAttachment.texture = view.device!.makeTexture(descriptor: texture)
+            pass.depthAttachment.loadAction = .clear
+            pass.depthAttachment.clearDepth = 1
+            var times = [Double]()
+            for i in 0..<24 {
+              let cmd = view.queue.makeCommandBuffer()!
+              let e = cmd.makeRenderCommandEncoder(descriptor: pass)!
+              view.camera.yaw += 0.5
+              view.drawScene(e)
+              e.endEncoding()
+              cmd.commit()
+              cmd.waitUntilCompleted()
+              guard cmd.status == .completed else { exit(3) }
+              if i > 2 { times.append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000) }
+            }
+            print(
+              "offscreen v", view.current, "blocks", view.loaded.blocks, "highlights", view.marks,
+              "gpu median ms", times.sorted()[10], "p95", times.sorted()[19])
+            view.highlight = false
+            view.refreshHighlight()
+            guard view.marks == 0 && view.lines == nil else { exit(4) }
+            print("H off", view.marks)
+            exit(0)
+          }
+        }
+        return
+      }
       window.contentView = view
       view.installHUD()
       view.begin(package)
@@ -562,7 +680,7 @@ final class Controller: NSObject, NSApplicationDelegate {
       }
       NSApp.activate(ignoringOtherApps: true)
     } catch {
-      if CommandLine.arguments.contains("--bench") {
+      if CommandLine.arguments.contains("--bench") || CommandLine.arguments.contains("--probe") {
         fputs("\(error)\n", stderr)
         exit(1)
       }
@@ -580,6 +698,6 @@ final class Controller: NSObject, NSApplicationDelegate {
 }
 let app = NSApplication.shared
 let controller = Controller()
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(CommandLine.arguments.contains("--probe") ? .prohibited : .regular)
 app.delegate = controller
 app.run()

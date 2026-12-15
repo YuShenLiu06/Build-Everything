@@ -56,3 +56,9 @@ python -m build_everything check out/scene.litematic --site air
 ```
 
 [测试服桥](docs/bridge.md) 仅用于独立回环测试服。配置稳定校验环境和受控临时空地后，通过 `python -m build_everything submit out/scene.litematic --port 9000 --offset 0 100 0` 显式排队，`python -m build_everything status JOB` 查结果。服务端复查完整数据、三格边界和实体，客户端在 40 刻后逐格回读。没有自动连接、创建世界、接受 EULA 或回滚部分写入。模拟测试不构成真服验收。
+
+## 重建三版浮岛
+
+运行 setup 后执行 `tools/demo.sh`，会在全新目录中生成空厅、带内饰和节材版。脚本只生成本地成品。Apple Silicon 上会额外构建一个绑定本机缓存的原生观察器。想单独重现同剖面对照，参阅[浮岛薄壳](docs/hollow.md)。
+
+差异默认隐藏。按 H 查看当前版本相对上一版新增的绿色 +、原位置已删除的红色 −、替换的黄色 ~。再次按 H 关闭。F 只移动相机。原生版 6 键可以直达薄壳内部。Mac 先前已运行的旧二进制需要重新打开新程序才能取得新快捷键。网页的旧脚本只需刷新一次。正式索引记录的是在受信工程内构建成功的各版，离线回放无需游戏或服务器。

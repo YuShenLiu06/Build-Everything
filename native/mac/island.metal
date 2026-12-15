@@ -68,3 +68,20 @@ fragment float4 worldFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0
 fragment float4 glassFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]], depth2d<float> depth [[texture(1)]]) {
     return shadeWorld(v,atlas,depth,true);
 }
+struct Line {float4 clip [[position]];float3 color;};
+vertex Line outlineVert(uint id [[vertex_id]],uint instance [[instance_id]],
+  device const float4* changes [[buffer(0)]],constant Camera& c [[buffer(1)]]) {
+  uint a=id/8,b=(a+1)%3,d=(a+2)%3;
+  float3 offset;
+  offset[a]=(id&1)?.496:-.496;
+  offset[b]=(id&2)?.496:-.496;
+  offset[d]=(id&4)?.496:-.496;
+  float4 data=changes[instance];
+  float3 rel=data.xyz+offset-c.eye.xyz;
+  float z=dot(c.forward.xyz,rel);
+  Line out;
+  out.clip=float4(dot(c.right.xyz,rel),dot(c.up.xyz,rel),z-.035,z);
+  out.color=data.w<0?float3(1,.14,.21):data.w>0?float3(.1,1,.41):float3(1,.83,.03);
+  return out;
+}
+fragment float4 outlineFrag(Line v [[stage_in]]) {return float4(v.color,.6);}
