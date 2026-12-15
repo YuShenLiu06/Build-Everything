@@ -62,18 +62,23 @@ class History:
             raise ValueError("Invalid versions in history index")
         return data, versions
 
-    def mesh(self, name):
+    def artifact(self, name, filename):
+        if not re.fullmatch(r"run-[a-zA-Z0-9_-]+", name) or filename not in ("mesh.bin", "diff.json"):
+            raise FileNotFoundError(name)
         _, versions = self.index()
         version = next((entry for entry in versions if entry.get("run") == name), None)
         if version is None:
             raise FileNotFoundError(name)
-        path = self.root / name / "mesh.bin"
+        path = self.root / name / filename
         if path.resolve() != path:
-            raise ValueError("Version mesh must be a file inside its run")
+            raise ValueError("Version artifact must be a file inside its run")
         data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != version.get("mesh_sha256"):
+        if filename == "mesh.bin" and hashlib.sha256(data).hexdigest() != version.get("mesh_sha256"):
             raise ValueError("Version mesh fingerprint mismatch")
         return data
+
+    def mesh(self, name):
+        return self.artifact(name, "mesh.bin")
 
     def metadata(self, position, yaw, pitch, fov):
         _, versions = self.index()
@@ -118,9 +123,10 @@ def serve(mesh, metadata, port, history=None):
                     if path == "/history":
                         asset = "application/json", history.index()[0]
                     else:
-                        match = re.fullmatch(r"/versions/(run-[a-zA-Z0-9_-]+)/mesh\.bin", path)
+                        match = re.fullmatch(r"/versions/(run-[a-zA-Z0-9_-]+)/(mesh\.bin|diff\.json)", path)
                         if match:
-                            asset = "application/octet-stream", history.mesh(match[1])
+                            content_type = "application/json" if match[2] == "diff.json" else "application/octet-stream"
+                            asset = content_type, history.artifact(match[1], match[2])
                 except FileNotFoundError:
                     return self.send_error(404)
                 except (OSError, ValueError):

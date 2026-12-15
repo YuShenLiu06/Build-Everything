@@ -248,12 +248,139 @@ async function get(path, method, signal) {
     return response[method]();
 }
 
+function highlight(rows) {
+    const groups = [[], [], []];
+    for (const [x,y,z,old,value] of rows) {
+        const kind = old === 'minecraft:air' ? 0 : value === 'minecraft:air' ? 1 : 2;
+        if (![x,y,z].every(Number.isInteger)) throw new Error('差异坐标不合法');
+        groups[kind].push([x,y,z]);
+    }
+    const entries = [];
+    for (const [kind, positions] of groups.entries()) {
+        const outline = positions.length > 3000;
+        const originKey = (x,y,z) => `${x},${y},${z}`;
+        const filled = outline ? new Set(positions.map(p => originKey(...p))) : null;
+        for (const [x,y,z] of positions) {
+            if (filled && [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].every(
+                ([a,b,c]) => filled.has(originKey(x+a,y+b,z+c)))) continue;
+            entries.push(x+.5,y+.5,z+.5,kind);
+        }
+    }
+    const program = gl.createProgram();
+    const vert = shader(gl.VERTEX_SHADER,`#version 300 es
+    layout(location=0) in vec3 offset;
+    layout(location=1) in vec4 block;
+    uniform vec3 eye, rightAxis, upAxis, forwardAxis;
+    uniform vec2 projection;
+    flat out float kind;
+    void main() {
+        vec3 delta = block.xyz + offset - eye;
+        float z = dot(delta, forwardAxis);
+        gl_Position = vec4(projection.x*dot(delta,rightAxis),projection.y*dot(delta,upAxis),z-0.1,z);
+        kind = block.w;
+    }`);
+    const frag = shader(gl.FRAGMENT_SHADER,`#version 300 es
+    precision highp float;
+    flat in float kind;
+    out vec4 color;
+    void main() {
+        vec3 rgb = kind < .5 ? vec3(.28,1.,.42) : kind < 1.5 ? vec3(1.,.30,.34) : vec3(1.,.80,.22);
+        color = vec4(rgb,1.);
+    }`);
+    gl.attachShader(program,vert);
+    gl.attachShader(program,frag);
+    gl.linkProgram(program);
+    gl.deleteShader(vert);
+    gl.deleteShader(frag);
+    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const corners = Array.from({length:8},(_,i)=>[0,1,2].map(axis=>(i & (1<<axis)) ? .485 : -.485));
+    const lines = corners.flatMap((corner,i)=>[1,2,4].flatMap(bit=>i & bit ? [] : [...corner,...corners[i|bit]]));
+    const boxBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,boxBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(lines),gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+    const positions = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,positions);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(entries),gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1,4,gl.FLOAT,false,0,0);
+    gl.vertexAttribDivisor(1,1);
+    const u = Object.fromEntries(['eye','rightAxis','upAxis','forwardAxis','projection']
+        .map(key=>[key,gl.getUniformLocation(program,key)]));
+    function draw(pose) {
+        const [x,y,z,yaw,pitch,fov] = pose;
+        const sy=Math.sin(yaw*radians),cy=Math.cos(yaw*radians);
+        const sp=Math.sin(pitch*radians),cp=Math.cos(pitch*radians);
+        const scale=1/Math.tan(fov*radians/2);
+        gl.useProgram(program);
+        gl.bindVertexArray(vao);
+        gl.uniform3f(u.eye,x,y,z);
+        gl.uniform3f(u.rightAxis,cy,0,sy);
+        gl.uniform3f(u.upAxis,-sy*sp,cp,cy*sp);
+        gl.uniform3f(u.forwardAxis,sy*cp,sp,-cy*cp);
+        gl.uniform2f(u.projection,scale*canvas.height/canvas.width,scale);
+        gl.disable(gl.DEPTH_TEST);
+        gl.drawArraysInstanced(gl.LINES,0,lines.length/3,entries.length/4);
+        gl.enable(gl.DEPTH_TEST);
+    }
+    function dispose() {
+        gl.deleteProgram(program);
+        gl.deleteVertexArray(vao);
+        gl.deleteBuffer(boxBuffer);
+        gl.deleteBuffer(positions);
+    }
+    return {draw,dispose,count:entries.length/4};
+}
+
+function differences(invalidate) {
+    const hud = document.querySelector('.diff');
+    const [label,add,remove,change] = hud.querySelectorAll('span');
+    let current, index, layer, request, on = false;
+    function refresh() {
+        request?.abort();
+        layer?.dispose();
+        layer = null;
+        hud.hidden = !on;
+        invalidate();
+        if (!on || !current) return;
+        label.textContent = index === 0 ? 'v1 基线' : `v${index+1} 比 v${index}`;
+        add.textContent = '+ ' + current.added;
+        remove.textContent = '− ' + current.removed;
+        change.textContent = '~ ' + current.changed;
+        const task = new AbortController();
+        request = task;
+        get('/versions/'+encodeURIComponent(current.run)+'/diff.json','json',task.signal)
+            .then(rows => {
+                if (task.signal.aborted) return;
+                layer = highlight(rows);
+                invalidate();
+            })
+            .catch(error => {
+                if (!task.signal.aborted) label.textContent += ' · 载入失败 ' + error.message;
+            });
+    }
+    addEventListener('keydown', event => {
+        if (event.key.toLowerCase() !== 'h' || event.repeat) return;
+        event.preventDefault();
+        on = !on;
+        refresh();
+    });
+    return {
+        version(version, nextIndex) {current=version; index=nextIndex; refresh();},
+        draw(pose) {layer?.draw(pose);},
+        state() {return {enabled:on, outlines:layer?.count || 0};},
+    };
+}
+
 function liveHistory(onView, focus) {
     const label = document.querySelector('.version');
     let versions = [], current, wanted, pending, error = '';
     let following = true, retryAfter = 0;
     label.hidden = false;
-    document.querySelector('.controls').firstChild.data += ' · [ / ] 回看 · L 跟随 · F 看变化';
+    document.querySelector('.controls').firstChild.data += ' · [ / ] 回看 · L 跟随 · F 定位 · H 差异';
 
     function display() {
         const index = versions.findIndex(v => v.run === current?.run);
@@ -281,7 +408,7 @@ function liveHistory(onView, focus) {
         const route = '/versions/' + encodeURIComponent(version.run) + '/mesh.bin';
         get(route, 'arrayBuffer', task.signal).then(payload => {
             if (task.signal.aborted) return;
-            onView(payload);
+            onView(payload,version,versions.findIndex(entry=>entry.run===version.run));
             current = version;
             error = '';
         }).catch(failure => {
@@ -340,7 +467,7 @@ async function start() {
     if (!gl) throw new Error('当前浏览器无法启动 WebGL2');
     const meta = await get('/meta', 'json');
     let renderer = meta.live ? null : upload(await get('/mesh.bin', 'arrayBuffer'));
-    let versionsState;
+    let versionsState, diff;
     const pose = bookmark(meta.pose);
     const shortcuts = meta.shortcuts || {};
     if (Object.keys(shortcuts).length) {
@@ -367,6 +494,7 @@ async function start() {
         pose[1] += Math.sin(pitch) * forward + signed('KeyE','KeyQ') * distance;
         pose[2] += -Math.cos(yaw) * Math.cos(pitch) * forward + Math.sin(yaw) * strafe;
         renderer?.draw(pose);
+        diff?.draw(pose);
         hudText.data = '相机坐标 ' + pose.map((v, i) =>
             ['X','Y','Z','yaw','pitch','FOV'][i] + ' ' + v.toFixed(i < 3 ? 2 : 1)).join('  ');
         if (diagnostics && frameLog.length < 12000) frameLog.push(now);
@@ -403,10 +531,12 @@ async function start() {
         }
     });
     if (meta.live) {
-        versionsState = liveHistory(payload => {
+        diff = differences(invalidate);
+        versionsState = liveHistory((payload,version,index) => {
             const replacement = upload(payload);
             renderer?.dispose();
             renderer = replacement;
+            diff.version(version,index);
             status.hidden = true;
             invalidate();
         }, ([x,y,z]) => {
@@ -427,6 +557,7 @@ async function start() {
             vendor: gl.getParameter(info ? info.UNMASKED_VENDOR_WEBGL : gl.VENDOR),
             visible: document.visibilityState,
             versions: versionsState?.(),
+            difference: diff?.state(),
         });
     }
     invalidate();
