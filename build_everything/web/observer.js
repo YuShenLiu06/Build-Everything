@@ -513,8 +513,9 @@ async function start() {
     const pose = bookmark(meta.pose);
     const shortcuts = meta.shortcuts || {};
     if (Object.keys(shortcuts).length) {
-        document.querySelector('.controls').firstChild.data += ' · 1–5 观测站机位';
+        document.querySelector('.controls').firstChild.data += ' · ' + (meta.shortcutLabel || '1–5 观测站机位');
     }
+    const [walkSpeed, fastSpeed] = meta.speeds || [4, 14];
     let queued = false, previous = 0;
     function invalidate() {
         if (!queued) {
@@ -529,7 +530,7 @@ async function start() {
         pose[4] = clampPitch(pose[4] + signed('ArrowUp','ArrowDown') * 100 * dt);
         const yaw = pose[3] * radians;
         const pitch = pose[4] * radians;
-        const distance = dt * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? 14 : 4);
+        const distance = dt * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? fastSpeed : walkSpeed);
         const forward = signed('KeyW','KeyS') * distance;
         const strafe = signed('KeyD','KeyA') * distance;
         pose[0] += Math.sin(yaw) * Math.cos(pitch) * forward + Math.cos(yaw) * strafe;
@@ -561,6 +562,12 @@ async function start() {
     addEventListener('blur', () => keys.clear());
     addEventListener('resize', invalidate);
     viewContextEvents();
+    canvas.addEventListener('wheel', event => {
+        if (event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        pose[5] = Math.max(15, Math.min(130, pose[5] + event.deltaY * .05));
+        invalidate();
+    }, { passive: false });
     canvas.addEventListener('click', () => {
         canvas.focus();
         canvas.requestPointerLock?.()?.catch?.(() => {});

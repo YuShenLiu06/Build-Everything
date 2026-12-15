@@ -3,10 +3,10 @@
 import argparse
 import hashlib
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import re
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .observer import Pose
@@ -96,7 +96,7 @@ class History:
         }
 
 
-def serve(mesh, metadata, port, history=None):
+def serve(mesh, metadata, port, history=None, *, open_browser=False):
     asset_data = {
         "/": ("text/html; charset=utf-8", (ASSETS / "observer.html").read_bytes()),
         "/observer.js": (
@@ -148,11 +148,16 @@ def serve(mesh, metadata, port, history=None):
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(json.dumps({"url": url, **metadata}), flush=True)
+        if open_browser:
+            import webbrowser
+
+            webbrowser.open_new_tab(url)
         server.serve_forever()
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def add_arguments(parser):
+    parser.add_argument("--open", dest="open_browser", action="store_true",
+                        help="Open the GPU viewer in the default browser")
     parser.add_argument("scene", nargs="?", type=Path, help="Verified scene.litematic with build receipt")
     parser.add_argument("--history", type=Path, help="Follow the verified history of an out.runs directory")
     parser.add_argument("--port", type=int, default=8756)
@@ -162,7 +167,9 @@ def main(argv=None):
     parser.add_argument("--fov", type=float, default=70)
     parser.add_argument("--observatory-views", action="store_true",
                         help="Enable the example observatory's 1–5 camera presets")
-    args = parser.parse_args(argv)
+
+
+def launch(parser, args):
     if (args.scene is None) == (args.history is None):
         parser.error("Provide either a verified scene or --history")
     if not 0 <= args.port <= 65535:
@@ -177,7 +184,7 @@ def main(argv=None):
             metadata["shortcuts"] = OBSERVATORY_VIEWS
             if args.position is None:
                 metadata["pose"] = OBSERVATORY_VIEWS["1"]
-        serve(mesh, metadata, args.port, history)
+        serve(mesh, metadata, args.port, history, open_browser=args.open_browser)
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError, RuntimeError) as exc:
@@ -187,6 +194,12 @@ def main(argv=None):
             return 1
         parser.exit(1, f"webgl: {exc}\n")
     return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_arguments(parser)
+    return launch(parser, parser.parse_args(argv))
 
 
 if __name__ == "__main__":

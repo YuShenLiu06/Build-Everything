@@ -1,15 +1,14 @@
 import io
 import json
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import unittest
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
+from build_everything import observer as observer_module
 from build_everything.observer import Observer, Pose
 from build_everything.project import build
 from build_everything.verify import audit, digest
@@ -53,12 +52,15 @@ class ObserverTest(unittest.TestCase):
             self.assertEqual(observer.scene_sha256, digest(audit(original)))
             self.assertEqual(observer.bounds, ([101, 53, -7], [107, 58, 0]))
             with observer.session() as stream:
-                outside = stream.frame(Pose((104.5, 55.5, 6)))
+                exterior = Pose((104.5, 55.5, 6))
+                outside = stream.frame(exterior)
+                pixels = stream.raw_frame(exterior)
                 crossing = stream.frame(Pose((104.5, 55.5, 0.6)))
                 inside = stream.frame(Pose((104.5, 55.5, -1.3)))
-                self.assertEqual(outside, stream.frame(Pose((104.5, 55.5, 6))))
+                self.assertEqual(outside, stream.frame(exterior))
             self.assertEqual(len({outside, crossing, inside}), 3)
             with Image.open(io.BytesIO(outside)) as image:
+                self.assertEqual(image.tobytes(), pixels)
                 r, g, b = image.getpixel((64, 64))
                 self.assertLess(max(r, g, b) - min(r, g, b), 40)
             with Image.open(io.BytesIO(inside)) as image:
@@ -76,68 +78,51 @@ class ObserverTest(unittest.TestCase):
             with self.assertRaises((OSError, ValueError, RuntimeError)):
                 Observer(copy, 64)
 
-    def test_loopback_accepts_only_pose(self):
+    def test_observer_rejects_removed_http_options(self):
+        for attribute in ("serve", "HTML"):
+            with self.subTest(attribute=attribute):
+                self.assertFalse(hasattr(observer_module, attribute))
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "frame.png"
+            command = [
+                sys.executable, "-m", "build_everything.observer",
+                str(Path(directory) / "scene.litematic"), "--output", str(output),
+            ]
+            for flag in (["--serve"], ["--port", "0"]):
+                with self.subTest(flag=flag):
+                    completed = subprocess.run(
+                        [*command, *flag], check=False, capture_output=True, text=True, timeout=15
+                    )
+                    self.assertEqual(completed.returncode, 2, completed.stderr)
+                    self.assertIn("unrecognized arguments: " + flag[0], completed.stderr)
+                    self.assertFalse(output.exists())
+
+    def test_cli_saves_png_through_wall_without_changing_scene(self):
         with TemporaryDirectory() as directory:
             source = room(directory)
-            mandatory = [
-                sys.executable, "-m", "build_everything.observer", str(source), "--size", "64"
-            ]
             original = source.read_bytes()
-            with subprocess.Popen(
-                [*mandatory, "--serve", "--port", "0"], stdout=subprocess.PIPE, text=True
-            ) as server:
-                try:
-                    meta = json.loads(server.stdout.readline())
-                    url = meta["url"]
-                    self.assertTrue(url.startswith("http://127.0.0.1:"))
-                    with urlopen(url, timeout=5) as response:
-                        self.assertIn(b"requestPointerLock", response.read())
-                    with urlopen(url + "meta", timeout=5) as response:
-                        startup = json.load(response)
-                        self.assertEqual(startup["pose"], meta["pose"])
-                        self.assertEqual(startup["scene_sha256"], digest(audit(original)))
-                    position = b"[104.5,55.5,6,0,0,70]"
-                    headers = {
-                        "Content-Type": "application/json",
-                        "Accept": "application/octet-stream",
-                    }
-                    with urlopen(Request(url + "frame", position, headers), timeout=5) as response:
-                        self.assertEqual(response.headers.get_content_type(), "application/octet-stream")
-                        pixels = response.read()
-                    with urlopen(Request(url + "frame", position,
-                                 {"Content-Type": "application/json"}), timeout=5) as response:
-                        with Image.open(io.BytesIO(response.read())) as image:
-                            self.assertEqual(image.tobytes(), pixels)
-                    for endpoint, payload, origin, expected in (
-                        ("frame", b"[104.5,55.5,6,0,0,70]", None, 200),
-                        ("frame", b"[0,0,0,0,999,70]", None, 400),
-                        ("frame", b"[104.5,55.5,6,0,0,70]", "http://example.com", 403),
-                        ("blocks", b"[]", None, 404),
-                    ):
-                        request = Request(url + endpoint, payload)
-                        request.add_header("Content-Type", "application/json")
-                        if origin:
-                            request.add_header("Origin", origin)
-                        if expected == 200:
-                            with urlopen(request, timeout=5) as response:
-                                self.assertEqual(response.headers.get_content_type(), "image/png")
-                                self.assertEqual(response.read(8), b"\x89PNG\r\n\x1a\n")
-                        else:
-                            with self.assertRaises(HTTPError) as failure:
-                                urlopen(request, timeout=5)
-                            self.assertEqual(failure.exception.code, expected)
-                            failure.exception.close()
-                finally:
-                    server.terminate()
-            output = Path(directory) / "inside.png"
-            completed = subprocess.run(
-                [*mandatory, "--position", "104.5", "55.5", "-1.3", "--output", str(output)],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(json.loads(completed.stdout)["png"], str(output.resolve()))
-            with Image.open(output) as image:
-                self.assertEqual(image.size, (64, 64))
-            self.assertEqual(source.read_bytes(), original)
+            fingerprint = digest(audit(original))
+            for name, z in (("outside", 6), ("crossing", 0.6), ("inside", -1.3)):
+                with self.subTest(view=name):
+                    output = Path(directory) / f"{name}.png"
+                    completed = subprocess.run(
+                        [
+                            sys.executable, "-m", "build_everything.observer", str(source),
+                            "--position", "104.5", "55.5", str(z), "--size", "64",
+                            "--output", str(output),
+                        ],
+                        check=True, capture_output=True, text=True, timeout=60,
+                    )
+                    metadata = json.loads(completed.stdout)
+                    self.assertEqual(metadata["png"], str(output.resolve()))
+                    self.assertEqual(metadata["scene_sha256"], fingerprint)
+                    self.assertEqual(metadata["pose"], [104.5, 55.5, z, 0, 0, 70])
+                    with Image.open(output) as image:
+                        self.assertEqual(image.format, "PNG")
+                        self.assertEqual(image.size, (64, 64))
+                        r, g, b = image.getpixel((32, 32))
+                        if name == "outside":
+                            self.assertLess(max(r, g, b) - min(r, g, b), 40)
+                        elif name == "inside":
+                            self.assertGreater(min(r, g), b + 30)
+                    self.assertEqual(source.read_bytes(), original)

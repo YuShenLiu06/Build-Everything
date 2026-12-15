@@ -10,6 +10,16 @@
 
 **浮岛钟楼 v3** · Rust 无头渲染，水平转角 45°、俯角 30°。在独立的 Java 1.20.1 测试世界用原版结构模板放置后，读回的 **36,646 个非空气方块**与投影逐格比对，坐标和状态差异为 **0**。
 
+## 打开实时观察器
+
+用户想进入建筑、穿墙飞行或回看改动时，运行 **`view`**。Rust 生成场景网格，浏览器通过 WebGL2 在本机 GPU 上绘制，移动时无需请求新画面。先按[快速开始](#快速开始)生成场景，然后执行以下命令。
+
+```sh
+python -m build_everything view --history out.runs --open
+```
+
+只有带构建收据的单版投影时，改用 `python -m build_everything view out/scene.litematic --open`。需要无头截图时用 [Rust 相机](docs/observer.md)。[工具清单](.agents/skills/build-everything/SKILL.md) 与 `python -m build_everything info view` 也提供 Mac 原生窗口入口。
+
 ## 从钟面走进钟机厅
 
 <p align="center">
@@ -71,7 +81,7 @@ Rust 库 Nucleation 管理方块场景并提取模型，[无头光栅器](native
 
 ## 快速开始
 
-版本 `0.1.0` 已在 macOS arm64、Python 3.12、JDK 21 和支持 Rust 2021 的工具链上运行。在仓库根目录执行以下命令。
+以下命令适用于当前 `main`。版本 `0.1.0` 保留原有 CLI，使用新增的 `view` 命令请获取当前分支。本项目已在 macOS arm64、Python 3.12、JDK 21 和支持 Rust 2021 的工具链上运行。在仓库根目录执行以下命令。
 
 ```sh
 python3.12 -m venv .venv
@@ -96,10 +106,10 @@ python -m build_everything build examples/island.py --site air
 
 ```sh
 tools/demo.sh
-python -m build_everything.webgl --history .build/demo.runs --observatory-views --port 8757
+python -m build_everything view --history .build/demo.runs --observatory-views --open
 ```
 
-打开终端打印的本机地址。看快速开始生成的单版时，把历史路径换成 `out.runs`。macOS 也可用 Swift 和 Metal 打包自己的观察器。
+浏览器会自动打开，终端也会打印本机地址。看快速开始生成的单版时，把历史路径换成 `out.runs`。macOS 也可用 Swift 和 Metal 打包自己的观察器。
 
 ```sh
 python tools/mac.py out/scene.litematic .build/Studio.app --history out.runs

@@ -3,16 +3,35 @@
 import argparse
 import inspect
 import json
-from pathlib import Path
 import sys
 import traceback
+from pathlib import Path
 
-from . import Scene, grid, surface, state, describe, noise, random_field, gradient
+from . import (
+    Scene,
+    describe,
+    gradient,
+    grid,
+    noise,
+    random_field,
+    state,
+    surface,
+    webgl,
+)
 from .project import build
-from .render import prepare, VIEWS
-from .verify import audit, digest
-from .survival import require, coverage
+from .render import VIEWS, prepare
+from .survival import coverage, require
 from .vanilla import prepare_server
+from .verify import audit, digest
+
+VIEW = {
+    "description": "给用户实时看建筑、进入场景或自由飞行。Rust 生成网格，WebGL2 在本机 GPU 绘制。",
+    "command": "python -m build_everything view --history out.runs --open",
+    "scene": "python -m build_everything view out/scene.litematic --open",
+    "native_macos": "python tools/mac.py out/scene.litematic .build/Studio.app --history out.runs && open .build/Studio.app",
+    "native_backend": "macOS Apple Silicon · Metal",
+    "headless_png": "python -m build_everything.observer out/scene.litematic --output still.png",
+}
 
 
 def main():
@@ -48,9 +67,11 @@ def main():
     verify.add_argument(
         "--save", type=Path, help="create a new verified copy, never overwrite"
     )
-    view = sub.add_parser("watch", help="serve the current PNGs on loopback")
-    view.add_argument("path", nargs="?", default="out")
-    view.add_argument("--port", type=int, default=8765)
+    viewer = sub.add_parser("view", help=VIEW["description"], description=VIEW["description"])
+    webgl.add_arguments(viewer)
+    watch_parser = sub.add_parser("watch", help="watch static PNGs only (use view for interactive 3D)")
+    watch_parser.add_argument("path", nargs="?", default="out")
+    watch_parser.add_argument("--port", type=int, default=8765)
     send = sub.add_parser(
         "submit", help="queue non-air cells to an isolated local 1.20.1 bridge"
     )
@@ -62,6 +83,8 @@ def main():
     read.add_argument("box", type=int, nargs=6)
     read.add_argument("--port", type=int, required=True)
     a = p.parse_args()
+    if a.action == "view":
+        raise SystemExit(webgl.launch(viewer, a))
     if a.action == "coverage":
         return coverage()
     if a.action == "setup":
@@ -90,9 +113,12 @@ def main():
         }
         if not a.name:
             return {
-                "tools": list(tools),
+                "tools": [*tools, "view"],
+                "view": {"description": VIEW["description"], "command": VIEW["command"]},
                 "examples": ["examples/minimal.py", "examples/island.py"],
             }
+        if a.name == "view":
+            return VIEW
         fn = tools[a.name]
         return {
             "signature": fn.__name__ + str(inspect.signature(fn)),
@@ -150,7 +176,7 @@ def main():
         from .viewer import watch
 
         return watch(a.path, a.port)
-    from .bridge import enqueue, status, check_server, read_region
+    from .bridge import check_server, enqueue, read_region, status
 
     if a.action == "submit":
         return enqueue(a.file, a.port, a.offset)
