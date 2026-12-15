@@ -1,11 +1,11 @@
 # 浮岛的层次与渐变
 
-以下参数来自[观测站示例](../examples/island.py)，只影响这个作品。种子 42，默认最多 22 棵树。运行 `python -m build_everything build examples/island.py --params '{"seed":42,"trees":22}'` 复现。
+以下参数来自[观测站示例](../examples/island.py)，只影响这个作品。种子 42，默认最多 22 棵树。运行 `python -m build_everything build examples/island.py --site air --params '{"seed":42,"trees":22}'` 复现。
 
 ## 先看剖面
 
 ```sh
-python -m build_everything build examples/island.py --clip -8 53 0 25 80 14 --camera -28 16 1.02 -o .build/detail
+python -m build_everything build examples/island.py --site air --clip -8 53 0 25 80 14 --camera -28 16 1.02 -o .build/detail
 ```
 
 裁剪仅影响 PNG。修改材质时可固定机位和种子，比较同一处石层、窗沿和阴影。
@@ -22,7 +22,7 @@ t = h + 0.23 * noise(x,y,z,(15,7,13),seed+21,2) + 0.07 * noise(x,y,z,(4,3,5),see
 index = gradient(t, [0.23,0.43,0.61,0.75,0.95])
 ```
 
-沿这个值依次取深板岩、深板岩圆石、凝灰岩、安山岩、石头、圆石。同一高度的相邻方块共享缓慢起伏的分界。`surface(solid,2)` 通过两次六邻域腐蚀提取外壳。高度超过 56 的外壳另按岩壁场选石材。低处顶层覆盖草土，雪线由 72 加上 3 倍局部噪声决定。
+沿这个值依次取深板岩、深板岩圆石、凝灰岩、安山岩、石头、圆石。同一高度的相邻方块共享缓慢起伏的分界。`surface(solid,2)` 通过两次六邻域腐蚀提取外壳。高度超过 56 的外壳另按岩壁场选石材。低处顶层覆盖草方块（`grass_block`），装饰用的短草在 Java 1.20.1 叫 `grass`。雪帽使用完整雪块 `snow_block`，雪线由 72 加上 3 倍局部噪声决定。
 
 ## 砌体和进深
 
@@ -33,7 +33,7 @@ index = gradient(t, [0.23,0.43,0.61,0.75,0.95])
 | 石砖 | 墙体和塔身主体 |
 | 裂纹石砖 | 局部旧化 |
 | 安山岩 | 成片冷灰补石 |
-| 凝灰岩砖 | 深色区域、柱脚、塔基 |
+| 深板岩砖（`deepslate_bricks`） | 深色区域、柱脚、塔基 |
 | 磨制安山岩 | 平台压顶、柱帽、塔身横带 |
 | 錾制石砖 | 柱上纹饰和门楣 |
 | 平滑石头 | 竖向柱身及塔角 |

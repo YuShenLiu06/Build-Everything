@@ -71,6 +71,11 @@ RULE = {
         "原版 updateDistance 返回不同叶距。永久树叶同样会更新距离",
         "按最近原木沿六邻接叶片的最短距离重算，上限 7",
     ),
+    "snow_light": (
+        "待查",
+        "薄雪层的承托和邻居更新已通过，但原版会在方块光照大于 11 时于随机刻融化",
+        "当前校验器缺少方块光照证据入口；需要严格交付时可改用完整雪块表现积雪",
+    ),
     "decay": (
         "待查",
         "非永久树叶的生成途径和腐烂未获证实",
@@ -135,6 +140,8 @@ def category(raw):
         and props.get("waterlogged") == "true"
     ):
         return "dry_double"
+    if cls == "SnowLayerBlock":
+        return "snow_light"
     if name in ("water", "lava", "bubble_column") or props.get("waterlogged") == "true":
         return "liquid"
     if (
@@ -206,6 +213,13 @@ def inspect_scene(snapshot, site="unknown"):
         kind, why, fix = RULE[code]
         if code == "support":
             expected = "合法植物基底或匹配的承托面"
+            if (cell(p) or "").startswith("minecraft:snow["):
+                expected = "满足原版雪层承托标签或形状规则的下方方块"
+                why = "原版 canSurvive 拒绝该承托；邻居更新会使雪层变为空气"
+                fix = "更换下方承托（如完整石块或完整雪块），然后复查方块光照"
+        if code == "snow_light":
+            q = None
+            expected = "雪层位置的方块光照不高于 11"
         if code == "gravity":
             expected = "下方有重力方块不能穿过的支撑"
         issues.append(
@@ -226,7 +240,7 @@ def inspect_scene(snapshot, site="unknown"):
         problem(origin, "range")
     for p, raw in cells.items():
         code = categories[raw]
-        if code not in ("air", "candidate"):
+        if code not in ("air", "candidate", "snow_light"):
             problem(p, code)
         name, props = split(raw)
         cls = CATALOG["minecraft:" + name][1]
@@ -267,7 +281,12 @@ def inspect_scene(snapshot, site="unknown"):
     ran = False
     try:
         for p, code, q, target in checks(snapshot, site):
-            problem(p, code, q, target)
+            detail = (
+                {"state_after_neighbor_update": target}
+                if code == "support" and target
+                else None
+            )
+            problem(p, code, q, target, detail)
         ran = True
     except Exception as e:
         problem(next(iter(cells), origin), "engine", detail=str(e))

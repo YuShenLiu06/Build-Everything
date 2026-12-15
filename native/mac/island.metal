@@ -25,9 +25,25 @@ vertex Out worldVert(uint id [[vertex_id]], device const Vertex* v [[buffer(0)]]
     o.light = projectSun(pt)*float3(.5,-.5,1)+float3(.5,.5,0);
     return o;
 }
-fragment float4 worldFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]], depth2d<float> depth [[texture(1)]]) {
+float4 shadeWorld(Out v, texture2d<float> atlas, depth2d<float> depth, bool glass) {
     float4 tex = atlas.sample(pixel,v.uv);
-    if (tex.a < 24./255.) discard_fragment();
+    float2 delta = fwidth(v.uv)*float2(atlas.get_width(),atlas.get_height());
+    bool sheer=tex.a>0.094 && tex.a<0.996;
+    if (sheer!=glass) discard_fragment();
+    if(!glass && max(delta.x,delta.y)>1.0) {
+        float2 wh=float2(atlas.get_width(),atlas.get_height());
+        float2 pos=v.uv*wh;
+        float2 lo=floor(pos/18.0)*18.0+1.01;
+        float2 radius=min(delta*.39,3.8);
+        float4 sum=0.;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+            float2 point=clamp(pos+float2(x,y)*radius,lo,lo+15.97);
+            float4 s=atlas.sample(pixel,point/wh);
+            sum+=float4(s.rgb*s.a,s.a);
+        }
+        tex=float4(sum.rgb/max(.001,sum.a),sum.a/9.);
+    }
+    if(tex.a<.094) discard_fragment();
     float lambert = saturate(dot(v.normal,sun)), direct=0;
     if (lambert>0) {
         constexpr sampler shade(coord::normalized,address::clamp_to_edge,filter::linear,compare_func::less_equal);
@@ -37,11 +53,18 @@ fragment float4 worldFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0
     }
     float sky=.64+.15*v.normal.y+.035*v.normal.z;
     float3 light = float3(.96,1.01,1.11)*sky + float3(1.12,1.015,.86)*(lambert*direct*.56);
-    return float4(tex.rgb * pow(max(v.color,0.),float3(.68)) * light,1.);
+    return float4(tex.rgb * pow(max(v.color,0.),float3(.68)) * light,tex.a);
 }
 vertex float4 skyVert(uint id [[vertex_id]]) {
     return float4(id==1?3.:-1.,id==2?3.:-1.,1.,1.);
 }
 fragment float4 skyFrag(float4 pos [[position]], constant float& h [[buffer(0)]]) {
     return float4((float3(123,181,231)+float3(102,58,20)*(pos.y/h))/255.,1.);
+}
+
+fragment float4 worldFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]], depth2d<float> depth [[texture(1)]]) {
+    return shadeWorld(v,atlas,depth,false);
+}
+fragment float4 glassFrag(Out v [[stage_in]], texture2d<float> atlas [[texture(0)]], depth2d<float> depth [[texture(1)]]) {
+    return shadeWorld(v,atlas,depth,true);
 }

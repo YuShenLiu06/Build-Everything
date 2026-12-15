@@ -65,7 +65,11 @@ public class Vanilla {
             ticks=0;
             try {
                 if(!s.a((cmp)level,p)) {
-                    issue(p,"support",queried,-1);
+                    if(s.b() instanceof cww) {
+                        gu below=p.a(ha.a);
+                        var next=s.a(ha.a,read(below),level,p,below);
+                        issue(p,"support",below,cpn.i(next));
+                    } else issue(p,"support",queried,-1);
                     continue;
                 }
                 if(s.b() instanceof csf && csf.h(read(p.a(ha.a)))) issue(p,"gravity",p.a(ha.a),-1);
@@ -84,6 +88,7 @@ public class Vanilla {
                         break;
                     }
                 }
+                if(s.b() instanceof cww) issue(p,"snow_light",p,-1);
                 if(ticks>0 && !(s.b() instanceof csf || s.b() instanceof ctu))
                     issue(p,"scheduled",p,-1);
             } catch (Exception e) {

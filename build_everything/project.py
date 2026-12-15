@@ -192,10 +192,25 @@ def _build(script, out, params, views, size, clip, site):
                 ]
             },
         )
+        from .history import stage
+
+        history = stage(scene, folder, info)
+        info["seconds"]["history"] = round(perf_counter() - finished, 4)
+        info["seconds"]["total"] = round(perf_counter() - start, 4)
         (folder / "materials.json").write_text(json.dumps(materials, indent=2))
         (folder / "result.json").write_text(json.dumps(info, indent=2))
         link.symlink_to(folder.relative_to(out.parent), target_is_directory=True)
+        old = os.readlink(out) if out.is_symlink() else None
         link.replace(out)
+        try:
+            write_json(store / "history.json", history)
+        except BaseException:
+            if old is None:
+                out.unlink()
+            else:
+                link.symlink_to(old)
+                link.replace(out)
+            raise
     except BaseException:
         link.unlink(missing_ok=True)
         shutil.rmtree(folder)

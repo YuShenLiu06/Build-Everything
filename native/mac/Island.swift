@@ -18,7 +18,15 @@ struct Section: Decodable {
       && inside(front - up)
   }
 }
+struct Record: Decodable {
+  let number, blocks, added, removed, changed, triangles: Int
+  let run, sha256_scene, artifact_sha256, mesh_sha256, sections_sha256: String
+  let published: Double
+  let focus: V?
+}
+struct Index: Decodable { let versions: [Record] }
 struct Package: Decodable {
+  let history: String?
   let groups: [Section]
   let mesh, digest, scene, artifact, fingerprint: String
   let blocks: Int
@@ -59,8 +67,8 @@ struct Pose {
 }
 final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
   var queue: MTLCommandQueue!
-  var world, sky: MTLRenderPipelineState!
-  var depth: MTLDepthStencilState!
+  var light, glass, world, sky: MTLRenderPipelineState!
+  var glassDepth, depth: MTLDepthStencilState!
   var verts, idx: MTLBuffer!
   var tex, shadowMap: MTLTexture!
   var count = 0
@@ -84,6 +92,111 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
   var rendered = [Int: Int]()
   var hudChecks = [String: String]()
   var drag = false
+  var records: [Record] = []
+  var following = true, loading = false
+  var selected = 0, current = 0
+  var previousIndex = Data()
+  var note = ""
+  var root: URL?
+  var logPath: String?
+  let loader = DispatchQueue(label: "local.build-everything.versions", qos: .userInitiated)
+  func begin(_ package: Package) {
+    guard let location = package.history else { return }
+    root = URL(fileURLWithPath: location)
+    if let i = CommandLine.arguments.firstIndex(of: "--log") {
+      logPath = CommandLine.arguments[i + 1]
+    }
+    poll()
+    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
+  }
+  func poll() {
+    guard let root = root else { return }
+    loader.async {
+      guard let bytes = try? Data(contentsOf: root.appendingPathComponent("history.json")) else {
+        return
+      }
+      DispatchQueue.main.async {
+        guard bytes != self.previousIndex,
+          let index = try? JSONDecoder().decode(Index.self, from: bytes),
+          !index.versions.isEmpty, index.versions.count >= self.records.count,
+          index.versions.enumerated().allSatisfy({ i, v in
+            v.number == i + 1
+              && v.run.range(of: "^run-[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+          })
+        else { return }
+        self.previousIndex = bytes
+        self.records = index.versions
+        self.pick(self.following ? self.records.count : self.selected, follow: self.following)
+      }
+    }
+  }
+  func pick(_ number: Int, follow: Bool) {
+    guard !records.isEmpty, let root = root else { return }
+    following = follow
+    selected = min(max(number, 1), records.count)
+    dirty = true
+    if loading { return }
+    let v = records[selected - 1]
+    if loaded.artifact == v.artifact_sha256 && loaded.digest == v.mesh_sha256 {
+      current = selected
+      note = ""
+      record()
+      return
+    }
+    let directory = root.appendingPathComponent(v.run)
+    let d = device!
+    loading = true
+    let inside = poses[2]
+    loader.async {
+      do {
+        let table = try Data(contentsOf: directory.appendingPathComponent("sections.json"))
+        guard
+          SHA256.hash(data: table).map({ String(format: "%02x", $0) }).joined() == v.sections_sha256
+        else { throw Failure.changed }
+        let groups = try JSONDecoder().decode([Section].self, from: table)
+        let package = Package(
+          history: root.path, groups: groups,
+          mesh: directory.appendingPathComponent("mesh.bin").path, digest: v.mesh_sha256,
+          scene: directory.appendingPathComponent("scene.litematic").path,
+          artifact: v.artifact_sha256, fingerprint: v.sha256_scene,
+          blocks: v.blocks,
+          inside: [inside.p.x, inside.p.y, inside.p.z, inside.yaw, inside.pitch, inside.fov])
+        let data = try package.checkedData()
+        let buffers = try IslandView.upload(d, data, groups)
+        DispatchQueue.main.async {
+          self.loading = false
+          if v.number != self.selected {
+            self.pick(self.selected, follow: self.following)
+            return
+          }
+          self.loaded = package
+          self.install(buffers)
+          self.note = ""
+          self.current = v.number
+          self.dirty = true
+          self.record()
+        }
+      } catch {
+        DispatchQueue.main.async {
+          self.loading = false
+          self.note = "校验失败，保留上版"
+          self.dirty = true
+          self.previousIndex = Data()
+        }
+      }
+    }
+  }
+  func record() {
+    guard let path = logPath, current > 0 else { return }
+    let line =
+      "\(Date().timeIntervalSince1970) v\(current)/\(records.count) follow=\(following) blocks=\(loaded.blocks) xyz=\(camera.p) yaw=\(camera.yaw) pitch=\(camera.pitch)\n"
+    loader.async {
+      guard let f = FileHandle(forWritingAtPath: path) else { return }
+      f.seekToEndOfFile()
+      f.write(Data(line.utf8))
+      try? f.close()
+    }
+  }
   let hud = NSTextField(labelWithString: "")
   var hudTime: Double = 0
   func installHUD() {
@@ -92,6 +205,8 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     hud.drawsBackground = true
     hud.backgroundColor = NSColor.black.withAlphaComponent(0.68)
     hud.isSelectable = false
+    hud.maximumNumberOfLines = 2
+    hud.lineBreakMode = .byClipping
     hud.translatesAutoresizingMaskIntoConstraints = false
     addSubview(hud)
     hud.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12).isActive = true
@@ -104,6 +219,12 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       format: "  相机坐标  X %.2f  Y %.2f  Z %.2f  ·  yaw %.1f°  pitch %.1f°  FOV %.0f°  ",
       camera.p.x, camera.p.y, camera.p.z, camera.yaw.truncatingRemainder(dividingBy: 360),
       camera.pitch, camera.fov)
+    if current > 0 {
+      let v = records[current - 1]
+      let mode = loading ? "载入中" : following ? "跟随" : "回看"
+      hud.stringValue +=
+        "\n  v\(current) / 最新 v\(records.count)  ·  \(mode)  ·  \(loaded.blocks) 格    +\(v.added)  −\(v.removed)  改 \(v.changed)   [ ] 翻页  L 最新  F 定位  \(note)  "
+    }
   }
   override var acceptsFirstResponder: Bool { true }
   override func keyDown(with e: NSEvent) {
@@ -112,6 +233,13 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       return
     }
     switch e.keyCode {
+    case 33: pick(selected - 1, follow: false)
+    case 30: pick(selected + 1, follow: false)
+    case 37: pick(records.count, follow: true)
+    case 3:
+      if current > 0, let focus = records[current - 1].focus {
+        camera.p = focus - camera.forward * 6
+      }
     case 18: camera = poses[0]
     case 19: camera = poses[1]
     case 20: camera = poses[2]
@@ -177,36 +305,62 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
       p.vertexFunction = lib.makeFunction(name: vert)
       p.fragmentFunction = lib.makeFunction(name: frag)
       if !light { p.colorAttachments[0].pixelFormat = colorPixelFormat }
+      if frag == "worldFrag" { p.isAlphaToCoverageEnabled = true }
+      if frag == "glassFrag" {
+        let attachment = p.colorAttachments[0]!
+        attachment.isBlendingEnabled = true
+        attachment.sourceRGBBlendFactor = .sourceAlpha
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+      }
       p.depthAttachmentPixelFormat = .depth32Float
       p.rasterSampleCount = light ? 1 : sampleCount
       return try d.makeRenderPipelineState(descriptor: p)
     }
     world = try pipeline("worldVert", "worldFrag")
+    glass = try pipeline("worldVert", "glassFrag")
     sky = try pipeline("skyVert", "skyFrag")
-    let light = try pipeline("shadowVert", "shadowCut", true)
+    light = try pipeline("shadowVert", "shadowCut", true)
     let ds = MTLDepthStencilDescriptor()
     ds.depthCompareFunction = .less
     ds.isDepthWriteEnabled = true
     depth = d.makeDepthStencilState(descriptor: ds)
-    try data.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+    ds.isDepthWriteEnabled = false
+    glassDepth = d.makeDepthStencilState(descriptor: ds)
+    try install(Self.upload(d, data, package.groups))
+    delegate = self
+  }
+  typealias Buffers = (MTLBuffer, MTLBuffer, MTLTexture, Int)
+  static func upload(_ d: MTLDevice, _ data: Data, _ groups: [Section]) throws -> Buffers {
+    return try data.withUnsafeBytes { (b: UnsafeRawBufferPointer) -> Buffers in
+      guard b.count >= 24 else { throw Failure.changed }
       func n(_ i: Int) -> Int { Int(b.loadUnaligned(fromByteOffset: 4 * i, as: UInt32.self)) }
       let vb = 44 * n(0)
       let ib = 12 * n(1)
       let w = n(2)
       let h = n(3)
       guard n(5) == 0, 24 + vb + ib + w * h * 4 == data.count else { throw Failure.changed }
-      count = n(1) * 3
+      let count = n(1) * 3
+      guard groups.reduce(0, { $0 + $1.n }) == count,
+        groups.allSatisfy({ $0.n > 0 && $0.n % 3 == 0 })
+      else { throw Failure.changed }
       let base = b.baseAddress! + 24
-      verts = d.makeBuffer(bytes: base, length: vb, options: .storageModeShared)
-      idx = d.makeBuffer(bytes: base + vb, length: ib, options: .storageModeShared)
+      let verts = d.makeBuffer(bytes: base, length: max(1, vb), options: .storageModeShared)!
+      let idx = d.makeBuffer(bytes: base + vb, length: max(1, ib), options: .storageModeShared)!
       let desc = MTLTextureDescriptor.texture2DDescriptor(
-        pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        pixelFormat: .rgba8Unorm, width: max(w, 1), height: max(h, 1), mipmapped: false)
       desc.usage = .shaderRead
-      tex = d.makeTexture(descriptor: desc)
-      tex.replace(
-        region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base + vb + ib,
-        bytesPerRow: 4 * w)
+      let tex = d.makeTexture(descriptor: desc)!
+      if count > 0 {
+        tex.replace(
+          region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base + vb + ib,
+          bytesPerRow: 4 * w)
+      }
+      return (verts, idx, tex, count)
     }
+  }
+  func install(_ buffers: Buffers) {
+    (verts, idx, tex, count) = buffers
+    let d = device!
     let sd = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .depth32Float, width: 4096, height: 4096, mipmapped: false)
     sd.storageMode = .private
@@ -222,14 +376,14 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     encode(enc, light)
     enc.endEncoding()
     cmd.commit()
-    delegate = self
   }
   func encode(_ e: MTLRenderCommandEncoder, _ p: MTLRenderPipelineState) {
     e.setRenderPipelineState(p)
-    e.setDepthStencilState(depth)
+    if count == 0 { return }
+    e.setDepthStencilState(p === glass ? glassDepth : depth)
     e.setVertexBuffer(verts, offset: 0, index: 0)
     e.setFragmentTexture(tex, index: 0)
-    if p !== world {
+    if p === light {
       e.drawIndexedPrimitives(
         type: .triangle, indexCount: count, indexType: .uint32, indexBuffer: idx,
         indexBufferOffset: 0)
@@ -305,6 +459,7 @@ final class IslandView: MTKView, MTKViewDelegate, NSWindowDelegate {
     e.setVertexBytes(&u, length: 64, index: 1)
     e.setFragmentTexture(shadowMap, index: 1)
     encode(e, world)
+    encode(e, glass)
     e.endEncoding()
     let number = frameID
     frameID += 1
@@ -377,7 +532,7 @@ final class Controller: NSObject, NSApplicationDelegate {
       let view = IslandView(frame: rect, device: MTLCreateSystemDefaultDevice()!)
       view.depthStencilPixelFormat = .depth32Float
       view.colorPixelFormat = .bgra8Unorm
-      view.sampleCount = 1
+      view.sampleCount = 4
       view.preferredFramesPerSecond = NSScreen.main?.maximumFramesPerSecond ?? 60
       if let i = CommandLine.arguments.firstIndex(of: "--bench") {
         view.benchmark = CommandLine.arguments[i + 1]
@@ -385,6 +540,7 @@ final class Controller: NSObject, NSApplicationDelegate {
       try view.prepare(package, data)
       window.contentView = view
       view.installHUD()
+      view.begin(package)
       window.delegate = view
       window.center()
       window.makeKeyAndOrderFront(nil)
