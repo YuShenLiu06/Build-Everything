@@ -3,7 +3,9 @@ const hud = document.querySelector('output');
 const status = document.querySelector('.status');
 const hudText = hud.firstChild;
 const radians = Math.PI / 180;
-const diagnostics = new URLSearchParams(location.search).has('metrics');
+const query = new URLSearchParams(location.search);
+const diagnostics = query.has('metrics');
+const filtered = !diagnostics || query.get('filter') !== 'nearest';
 const frameLog = [];
 const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'high-performance' });
 
@@ -12,11 +14,13 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec2 uv;
 layout(location=3) in vec3 tint;
+layout(location=4) in vec2 tile;
 uniform vec3 eye, rightAxis, upAxis, forwardAxis;
 uniform vec2 projection;
 out vec2 texCoord;
 out vec3 vertexTint;
 out vec3 surfaceNormal;
+flat out vec2 textureTile;
 void main() {
     vec3 delta = position - eye;
     float z = dot(delta, forwardAxis);
@@ -26,25 +30,28 @@ void main() {
     texCoord = uv;
     vertexTint = tint;
     surfaceNormal = normal;
+    textureTile = tile;
 }
 `;
 
 const fragmentSource = `#version 300 es
 precision highp float;
-uniform sampler2D atlas;
-uniform bool alphaPass;
+uniform highp sampler2DArray atlas;
+uniform bool alphaPass, coverage;
 in vec2 texCoord;
 in vec3 vertexTint;
 in vec3 surfaceNormal;
+flat in vec2 textureTile;
 out vec4 color;
 void main() {
-    vec4 texel = texture(atlas, texCoord);
-    if (texel.a < 0.094 || (texel.a < 0.996) != alphaPass) discard;
+    if ((textureTile.y == 1.0) != alphaPass) discard;
+    vec4 texel = texture(atlas, vec3(texCoord, textureTile.x));
+    if (texel.a < (coverage || alphaPass ? 0.02 : 0.50)) discard;
     const vec3 sun = vec3(-0.355, 0.743, 0.567);
     float sunlit = 0.56 * max(dot(surfaceNormal, sun), 0.0);
     float sky = 0.64 + 0.15 * surfaceNormal.y + 0.035 * surfaceNormal.z;
     vec3 light = sky * vec3(0.96, 1.01, 1.11) + sunlit * vec3(1.12, 1.015, 0.86);
-    color = vec4(texel.rgb * light * pow(max(vertexTint, vec3(0.0)), vec3(0.68)), texel.a);
+    color = vec4((texel.rgb / texel.a) * light * pow(max(vertexTint, vec3(0.0)), vec3(0.68)), texel.a);
 }
 `;
 
@@ -58,6 +65,60 @@ function shader(type, source) {
     return result;
 }
 
+function atlasTiles(data, indices, rgba, width, height) {
+    // The verified vanilla atlas stores 16×16 tiles with a one-pixel gutter.
+    // Each GPU layer has its own mip levels and clamped edges.
+    const tileSize = 16, pitch = 18, columns = Math.floor(width / pitch);
+    const layers = new Map();
+    const model = new Float32Array(data);
+    const tiles = new Float32Array(data.length / 11 * 2);
+    const pixels = [];
+    let translucent = false;
+    for (let i = 0; i < model.length; i += 11) {
+        const x = Math.round(model[i + 6] * width);
+        const y = Math.round(model[i + 7] * height);
+        const tx = Math.floor(x / pitch), ty = Math.floor(y / pitch);
+        const u = x - tx * pitch - 1, v = y - ty * pitch - 1;
+        if (u < 0 || u > tileSize || v < 0 || v > tileSize
+            || tx * pitch + tileSize >= width || ty * pitch + tileSize >= height) {
+            throw new Error('场景纹理坐标超出可采样图块');
+        }
+        const id = ty * columns + tx;
+        if (!layers.has(id)) {
+            const layer = new Uint8Array(tileSize * tileSize * 4);
+            let transparent = false;
+            for (let row = 0; row < tileSize; row++) {
+                const source = ((ty * pitch + 1 + row) * width + tx * pitch + 1) * 4;
+                for (let col = 0; col < tileSize * 4; col += 4) {
+                    const alpha = rgba[source + col + 3];
+                    const offset = row * tileSize * 4 + col;
+                    for (let c = 0; c < 3; c++) {
+                        layer[offset + c] = Math.round(rgba[source + col + c] * alpha / 255);
+                    }
+                    layer[offset + 3] = alpha;
+                    transparent ||= alpha >= 24 && alpha < 254;
+                }
+            }
+            translucent ||= transparent;
+            layers.set(id, [pixels.length, Number(transparent)]);
+            pixels.push(layer);
+        }
+        model[i + 6] = u / tileSize;
+        model[i + 7] = v / tileSize;
+        tiles.set(layers.get(id), i / 11 * 2);
+    }
+    for (let i = 0; i < indices.length; i += 3) {
+        const layer = tiles[2 * indices[i]];
+        if (!Number.isFinite(layer) || layer !== tiles[2 * indices[i + 1]]
+            || layer !== tiles[2 * indices[i + 2]]) {
+            throw new Error('场景三角形跨越多个纹理图块');
+        }
+    }
+    const uploadPixels = new Uint8Array(Math.max(1, pixels.length) * tileSize * tileSize * 4);
+    pixels.forEach((layer, i) => uploadPixels.set(layer, i * layer.length));
+    return { model, tiles, translucent, pixels: uploadPixels, tileSize };
+}
+
 function upload(payload) {
     const [vertices, triangles, atlasWidth, atlasHeight] = new Uint32Array(payload, 0, 6);
     const vertexSize = vertices * 44;
@@ -65,9 +126,14 @@ function upload(payload) {
     if (payload.byteLength !== 24 + vertexSize + indexSize + atlasWidth * atlasHeight * 4) {
         throw new Error('场景网格长度错误');
     }
-    const maxAtlas = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-    if (atlasWidth > maxAtlas || atlasHeight > maxAtlas) {
-        throw new Error('纹理图集超出当前 GPU 限制');
+    const vertexData = new Float32Array(payload, 24, vertexSize / 4);
+    const indices = new Uint32Array(payload, 24 + vertexSize, indexSize / 4);
+    const rgba = new Uint8Array(payload, 24 + vertexSize + indexSize);
+    const { model, tiles, translucent, pixels, tileSize } =
+        atlasTiles(vertexData, indices, rgba, atlasWidth, atlasHeight);
+    const layerCount = pixels.length / (tileSize * tileSize * 4);
+    if (layerCount > gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)) {
+        throw new Error('场景纹理数量超出当前 GPU 限制');
     }
     const program = gl.createProgram();
     const vertexShader = shader(gl.VERTEX_SHADER, vertexSource);
@@ -83,33 +149,42 @@ function upload(payload) {
     gl.bindVertexArray(vao);
     const vertexBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(payload, 24, vertexSize / 4), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, model, gl.STATIC_DRAW);
     for (const [location, count, offset] of [[0, 3, 0], [1, 3, 12], [2, 2, 24], [3, 3, 32]]) {
         gl.enableVertexAttribArray(location);
         gl.vertexAttribPointer(location, count, gl.FLOAT, false, 44, offset);
     }
+    const tileBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, tileBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, tiles, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 8, 0);
     const indexBuffer = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(payload, 24 + vertexSize, indexSize / 4), gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
     const atlas = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, atlas);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const texels = new Uint8Array(payload, 24 + vertexSize + indexSize);
-    const translucent = texels.some((value, index) => index % 4 === 3 && value >= 24 && value < 254);
-    const atlasPixels = texels.length ? texels : new Uint8Array(4);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, atlasWidth || 1, atlasHeight || 1,
-                  0, gl.RGBA, gl.UNSIGNED_BYTE, atlasPixels);
+    const target = gl.TEXTURE_2D_ARRAY;
+    gl.bindTexture(target, atlas);
+    gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filtered ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST);
+    gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage3D(target, 0, gl.RGBA8, tileSize, tileSize, layerCount,
+                  0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    if (filtered) gl.generateMipmap(target);
+    const coverage = filtered && gl.getParameter(gl.SAMPLES) > 0;
     gl.enable(gl.DEPTH_TEST);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (gl.getError() !== gl.NO_ERROR) throw new Error('浏览器无法上传场景网格');
     const uniform = Object.fromEntries(
-        ['eye', 'rightAxis', 'upAxis', 'forwardAxis', 'projection', 'alphaPass']
+        ['eye', 'rightAxis', 'upAxis', 'forwardAxis', 'projection', 'alphaPass', 'coverage']
             .map(key => [key, gl.getUniformLocation(program, key)])
     );
-    return (pose) => {
+    function draw(pose) {
+        gl.useProgram(program);
+        gl.bindVertexArray(vao);
+        gl.bindTexture(target, atlas);
+        gl.uniform1i(uniform.coverage, coverage);
         const [x, y, z, yaw, pitch, fov] = pose;
         const width = canvas.clientWidth;
         const height = canvas.clientHeight;
@@ -131,7 +206,9 @@ function upload(payload) {
         gl.uniform2f(uniform.projection, scale * pixelsY / pixelsX, scale);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.uniform1i(uniform.alphaPass, 0);
+        if (coverage) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         gl.drawElements(gl.TRIANGLES, triangles * 3, gl.UNSIGNED_INT, 0);
+        if (coverage) gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         if (translucent) {
             gl.depthMask(false);
             gl.enable(gl.BLEND);
@@ -140,7 +217,14 @@ function upload(payload) {
             gl.disable(gl.BLEND);
             gl.depthMask(true);
         }
-    };
+    }
+    function dispose() {
+        gl.deleteProgram(program);
+        gl.deleteVertexArray(vao);
+        gl.deleteTexture(atlas);
+        for (const buffer of [vertexBuffer, tileBuffer, indexBuffer]) gl.deleteBuffer(buffer);
+    }
+    return { draw, dispose };
 }
 
 const keys = new Set();
@@ -158,13 +242,105 @@ function bookmark(fallback) {
     return values;
 }
 
+async function get(path, method, signal) {
+    const response = await fetch(path, { cache:'no-store', signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response[method]();
+}
+
+function liveHistory(onView, focus) {
+    const label = document.querySelector('.version');
+    let versions = [], current, wanted, pending, error = '';
+    let following = true, retryAfter = 0;
+    label.hidden = false;
+    document.querySelector('.controls').firstChild.data += ' · [ / ] 回看 · L 跟随 · F 看变化';
+
+    function display() {
+        const index = versions.findIndex(v => v.run === current?.run);
+        const text = index < 0
+            ? `等待版本 · 最新 v${versions.length}`
+            : `当前 v${index + 1} / 最新 v${versions.length} · ${following ? '自动跟随' : '回看'} · ${current.blocks} 方块 · +${current.added} −${current.removed} ~${current.changed}`;
+        const message = text + (error ? ' · ' + error : '');
+        if (label.textContent !== message) label.textContent = message;
+    }
+
+    function select(version) {
+        const same = (a, b) => a?.run === b?.run && a?.mesh_sha256 === b?.mesh_sha256;
+        if (!version || same(version, wanted) && (pending || performance.now() < retryAfter)) return;
+        if (same(version, current)) {
+            if (pending) pending.abort();
+            pending = null;
+            wanted = version;
+            error = '';
+            return;
+        }
+        if (pending) pending.abort();
+        const task = new AbortController();
+        pending = task;
+        wanted = version;
+        const route = '/versions/' + encodeURIComponent(version.run) + '/mesh.bin';
+        get(route, 'arrayBuffer', task.signal).then(payload => {
+            if (task.signal.aborted) return;
+            onView(payload);
+            current = version;
+            error = '';
+        }).catch(failure => {
+            if (task.signal.aborted) return;
+            error = '版本载入失败，保留当前画面 (' + failure.message + ')';
+            retryAfter = performance.now() + 3000;
+        }).finally(() => {
+            if (pending === task) {
+                pending = null;
+                display();
+            }
+        });
+    }
+
+    async function poll() {
+        try {
+            const incoming = (await get('/history', 'json')).versions;
+            if (!Array.isArray(incoming)) throw new Error('版本索引格式错误');
+            versions = incoming;
+            select(following ? versions.at(-1) : wanted);
+            display();
+        } catch (failure) {
+            error = '暂时读不到版本索引，保留当前画面';
+            display();
+        } finally {
+            setTimeout(poll, 500);
+        }
+    }
+
+    addEventListener('keydown', event => {
+        const key = event.key.toLowerCase();
+        if (event.repeat || !['[',']','l','f'].includes(key)) return;
+        event.preventDefault();
+        if (key === 'f') {
+            if (Array.isArray(current?.focus)) focus(current.focus);
+            return;
+        }
+        if (key === 'l') {
+            following = true;
+            retryAfter = 0;
+            select(versions.at(-1));
+        } else {
+            following = false;
+            const index = Math.max(0, versions.findIndex(v => v.run === (wanted || current)?.run));
+            const next = Math.min(versions.length - 1, Math.max(0, index + (key === '[' ? -1 : 1)));
+            retryAfter = 0;
+            select(versions[next]);
+        }
+        display();
+    });
+    poll();
+    return () => ({current:current?.run, count:versions.length, following, error});
+}
+
 async function start() {
     if (!gl) throw new Error('当前浏览器无法启动 WebGL2');
-    const [meta, raw] = await Promise.all([
-        fetch('/meta').then(response => response.json()),
-        fetch('/mesh.bin').then(response => response.arrayBuffer()),
-    ]);
-    const draw = upload(raw);
+    const meta = await get('/meta', 'json');
+    let renderer = meta.live ? null : upload(await get('/mesh.bin', 'arrayBuffer'));
+    let versionsState;
     const pose = bookmark(meta.pose);
     const shortcuts = meta.shortcuts || {};
     if (Object.keys(shortcuts).length) {
@@ -190,7 +366,7 @@ async function start() {
         pose[0] += Math.sin(yaw) * Math.cos(pitch) * forward + Math.cos(yaw) * strafe;
         pose[1] += Math.sin(pitch) * forward + signed('KeyE','KeyQ') * distance;
         pose[2] += -Math.cos(yaw) * Math.cos(pitch) * forward + Math.sin(yaw) * strafe;
-        draw(pose);
+        renderer?.draw(pose);
         hudText.data = '相机坐标 ' + pose.map((v, i) =>
             ['X','Y','Z','yaw','pitch','FOV'][i] + ' ' + v.toFixed(i < 3 ? 2 : 1)).join('  ');
         if (diagnostics && frameLog.length < 12000) frameLog.push(now);
@@ -226,6 +402,22 @@ async function start() {
             invalidate();
         }
     });
+    if (meta.live) {
+        versionsState = liveHistory(payload => {
+            const replacement = upload(payload);
+            renderer?.dispose();
+            renderer = replacement;
+            status.hidden = true;
+            invalidate();
+        }, ([x,y,z]) => {
+            const pitch = Math.atan2(-4, Math.hypot(7,8)) / radians;
+            const yaw = wrap(Math.atan2(-7,8) / radians);
+            pose.splice(0, pose.length, x+7, y+4, z+8, yaw, pitch, pose[5]);
+            invalidate();
+        });
+    } else {
+        status.hidden = true;
+    }
     if (diagnostics) {
         const info = gl.getExtension('WEBGL_debug_renderer_info');
         window.observerMetrics = () => ({
@@ -234,9 +426,9 @@ async function start() {
             renderer: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
             vendor: gl.getParameter(info ? info.UNMASKED_VENDOR_WEBGL : gl.VENDOR),
             visible: document.visibilityState,
+            versions: versionsState?.(),
         });
     }
-    status.hidden = true;
     invalidate();
 }
 

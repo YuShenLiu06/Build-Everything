@@ -545,6 +545,21 @@ final class Controller: NSObject, NSApplicationDelegate {
       window.center()
       window.makeKeyAndOrderFront(nil)
       window.makeFirstResponder(view)
+      if CommandLine.arguments.contains("--test-history") {
+        for (i, key) in [20, 33, 30, 33, 37].enumerated() {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1 + Double(i) * 0.7) {
+            if let event = NSEvent.keyEvent(
+              with: .keyDown, location: .zero, modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime,
+              windowNumber: self.window.windowNumber, context: nil, characters: "",
+              charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(key))
+            {
+              view.keyDown(with: event)
+            }
+          }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.7) { NSApp.terminate(nil) }
+      }
       NSApp.activate(ignoringOtherApps: true)
     } catch {
       if CommandLine.arguments.contains("--bench") {
