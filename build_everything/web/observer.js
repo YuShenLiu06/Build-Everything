@@ -255,16 +255,39 @@ function highlight(rows) {
         if (![x,y,z].every(Number.isInteger)) throw new Error('差异坐标不合法');
         groups[kind].push([x,y,z]);
     }
-    const entries = [];
+    const entries = [], largeOutlines = [];
     for (const [kind, positions] of groups.entries()) {
-        const outline = positions.length > 3000;
-        const originKey = (x,y,z) => `${x},${y},${z}`;
-        const filled = outline ? new Set(positions.map(p => originKey(...p))) : null;
-        for (const [x,y,z] of positions) {
-            if (filled && [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].every(
-                ([a,b,c]) => filled.has(originKey(x+a,y+b,z+c)))) continue;
-            entries.push(x+.5,y+.5,z+.5,kind);
+        if (positions.length <= 3000) {
+            for (const [x,y,z] of positions) entries.push(x+.5,y+.5,z+.5,kind);
+            continue;
         }
+        const key = point => point.join(',');
+        const filled = new Set(positions.map(key));
+        const seen = new Set();
+        const edges = [];
+        for (const point of positions) for (let axis=0;axis<3;axis++) {
+            const a=(axis+1)%3, b=(axis+2)%3;
+            for (let u=0;u<2;u++) for (let v=0;v<2;v++) {
+                const edge=[...point];
+                edge[a]+=u; edge[b]+=v;
+                const id=axis+':'+key(edge);
+                if (seen.has(id)) continue;
+                seen.add(id);
+                const adjacent=[];
+                for (let j=-1;j<=0;j++) for (let k=-1;k<=0;k++) {
+                    const block=[...edge];
+                    block[a]+=j; block[b]+=k;
+                    adjacent.push(Number(filled.has(key(block))));
+                }
+                const count=adjacent.reduce((sum,value)=>sum+value,0);
+                const diagonal=count===2 && Boolean(adjacent[0]*adjacent[3]+adjacent[1]*adjacent[2]);
+                if (count!==1 && count!==3 && !diagonal) continue;
+                const end=[...edge];
+                end[axis]++;
+                edges.push(...edge,...end);
+            }
+        }
+        largeOutlines.push({kind,edges});
     }
     const program = gl.createProgram();
     const vert = shader(gl.VERTEX_SHADER,`#version 300 es
@@ -308,6 +331,15 @@ function highlight(rows) {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1,4,gl.FLOAT,false,0,0);
     gl.vertexAttribDivisor(1,1);
+    const shells = largeOutlines.map(({kind,edges}) => {
+        const vao = gl.createVertexArray(), buffer = gl.createBuffer();
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+        gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(edges),gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+        return {vao,buffer,kind,length:edges.length/3};
+    });
     const u = Object.fromEntries(['eye','rightAxis','upAxis','forwardAxis','projection']
         .map(key=>[key,gl.getUniformLocation(program,key)]));
     function draw(pose) {
@@ -323,6 +355,12 @@ function highlight(rows) {
         gl.uniform3f(u.forwardAxis,sy*cp,sp,-cy*cp);
         gl.uniform2f(u.projection,scale*canvas.height/canvas.width,scale);
         gl.disable(gl.DEPTH_TEST);
+        for (const shell of shells) {
+            gl.bindVertexArray(shell.vao);
+            gl.vertexAttrib4f(1,0,0,0,shell.kind);
+            gl.drawArrays(gl.LINES,0,shell.length);
+        }
+        gl.bindVertexArray(vao);
         gl.drawArraysInstanced(gl.LINES,0,lines.length/3,entries.length/4);
         gl.enable(gl.DEPTH_TEST);
     }
@@ -331,8 +369,12 @@ function highlight(rows) {
         gl.deleteVertexArray(vao);
         gl.deleteBuffer(boxBuffer);
         gl.deleteBuffer(positions);
+        for (const shell of shells) {
+            gl.deleteVertexArray(shell.vao);
+            gl.deleteBuffer(shell.buffer);
+        }
     }
-    return {draw,dispose,count:entries.length/4};
+    return {draw,dispose,count:entries.length/4+shells.reduce((sum,shell)=>sum+shell.length/2,0)};
 }
 
 function differences(invalidate) {
